@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -70,9 +71,9 @@ func TestAllowanceModelsRespectMediaEntitlementAndPagination(t *testing.T) {
 	e, fixture := mcpFixture(t, "Ultra", "object")
 	fixture.catalog = append(fixture.catalog, mcpTool{Name: "models_explore", InputSchema: json.RawMessage(`{"type":"object"}`)})
 	fixture.answers["models_explore"] = []string{
-		`{"unlim":{"available":false},"items":[{"id":"seedance_2_5","supports_unlim":true}]}`,
-		`{"unlim":{"available":true},"items":[{"id":"gpt_image_2","supports_unlim":true},{"id":"other","supports_unlim":false}],"has_more":true,"next_page_token":"more"}`,
-		`{"items":[{"id":"nano_banana_pro","supports_unlim":true}]}`,
+		`{"unlim":{"available":false},"items":[{"id":"seedance_2_5","name":"Video","supports_unlim":true}]}`,
+		`{"unlim":{"available":true},"items":[{"id":"gpt_image_2","name":"GPT Image 2","supports_unlim":true},{"id":"other","name":"Other","supports_unlim":false}],"next_page_token":"more"}`,
+		`{"items":[{"id":"nano_banana_pro"}]}`,
 	}
 	calls := 0
 	fixture.onCall = func(name string, args map[string]any) {
@@ -87,6 +88,9 @@ func TestAllowanceModelsRespectMediaEntitlementAndPagination(t *testing.T) {
 		info := accountInfo{WorkspaceID: "w", Plan: "Ultra"}
 		if err := e.applyMCPAllowance(t.Context(), &info); err != nil || !info.MCPTrial || !slices.Equal(info.MCPUnlimModels, []string{"gpt_image_2", "nano_banana_pro"}) {
 			t.Fatalf("allowances: %+v (%v)", info, err)
+		}
+		if !maps.Equal(info.MCPUnlimModelNames, map[string]string{"gpt_image_2": "GPT Image 2"}) {
+			t.Fatalf("unexpected Unlimited model names: %v", info.MCPUnlimModelNames)
 		}
 	}
 	if calls != 3 {
@@ -116,6 +120,18 @@ func TestMCPAllowancePinsTrialGeneration(t *testing.T) {
 	}
 	if _, err := e.Create(context.Background(), Account{}, req); err == nil || issued != 1 {
 		t.Fatal("retried without free allowance", err, issued)
+	}
+}
+
+func TestStandaloneCatalogDoesNotGrantAnAllowance(t *testing.T) {
+	e, f := mcpFixture(t, "Free", "object")
+	f.catalog = append(f.catalog, mcpTool{Name: "models_list"})
+	f.answers["models_list"] = []string{
+		`{"free_gens":[{"remaining":3}],"items":[{"id":"seedance_2_5"}]}`, `{"items":[]}`,
+	}
+	info := accountInfo{WorkspaceID: "w", Plan: "Free"}
+	if err := e.applyMCPAllowance(t.Context(), &info); err != nil || info.MCPUnlimAvailable != nil || info.hasFreeAllowance() || info.canPay() || !slices.Equal(info.MCPUnlimModels, []string{"seedance_2_5"}) {
+		t.Fatalf("model capabilities changed account entitlements: %+v (%v)", info, err)
 	}
 }
 

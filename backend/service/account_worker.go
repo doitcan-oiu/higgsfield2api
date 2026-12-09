@@ -19,19 +19,48 @@ type workspaceInfo struct {
 
 type accountInfo struct {
 	subscriptionTrial
-	MCPUnlimAvailable *bool           `json:"mcp_unlim_available,omitempty"`
-	MCPUnlimModels    []string        `json:"mcp_unlim_models"` // nil if the server has no per-model catalog.
-	MCPTrial          bool            `json:"mcp_trial,omitempty"`
-	MCPTrialOnly      bool            `json:"mcp_trial_only,omitempty"` // A known trial losing its last free use does not establish a paid subscription.
-	TrialExpiresAt    int64           `json:"trial_expires_at,omitempty"`
-	Status            string          `json:"status"`
-	Configured        bool            `json:"configured,omitempty"`
-	Email             string          `json:"email,omitempty"`
-	Name              string          `json:"name,omitempty"`
-	Plan              string          `json:"plan,omitempty"`
-	Credits           *float64        `json:"credits,omitempty"`
-	WorkspaceID       string          `json:"workspace_id,omitempty"`
-	Workspaces        []workspaceInfo `json:"workspaces"`
+	MCPUnlimAvailable   *bool               `json:"mcp_unlim_available,omitempty"`
+	MCPUnlimModels      []string            `json:"mcp_unlim_models"` // nil if the server has no per-model catalog.
+	MCPUnlimModelNames  map[string]string   `json:"mcp_unlim_model_names,omitempty"`
+	MCPUnlimAudioModels []catalogModelLabel `json:"mcp_unlim_audio_models,omitempty"`
+	MCPTrial            bool                `json:"mcp_trial,omitempty"`
+	MCPTrialOnly        bool                `json:"mcp_trial_only,omitempty"` // A known trial losing its last free use does not establish a paid subscription.
+	TrialExpiresAt      int64               `json:"trial_expires_at,omitempty"`
+	Status              string              `json:"status"`
+	Configured          bool                `json:"configured,omitempty"`
+	Email               string              `json:"email,omitempty"`
+	Name                string              `json:"name,omitempty"`
+	Plan                string              `json:"plan,omitempty"`
+	Credits             *float64            `json:"credits,omitempty"`
+	WorkspaceID         string              `json:"workspace_id,omitempty"`
+	Workspaces          []workspaceInfo     `json:"workspaces"`
+}
+
+type catalogModelLabel struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// Audio models are informational in the console. Read them only when opening
+// account details so audio discovery cannot affect image/video billing or readiness.
+func (m *mcpEngine) unlimitedAudioModels(ctx context.Context) ([]catalogModelLabel, error) {
+	tools, err := m.rpc.tools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tool := catalogListTool(tools, "models_list", "models_explore")
+	if tool == "" {
+		return nil, nil
+	}
+	audio, err := m.mediaAllowance(ctx, tool, "audio")
+	if err != nil {
+		return nil, err
+	}
+	var labels []catalogModelLabel
+	for _, id := range audio.models {
+		labels = append(labels, catalogModelLabel{ID: id, Name: audio.names[id]})
+	}
+	return labels, nil
 }
 
 type accountInspector interface {
@@ -85,7 +114,22 @@ func (w *workerAccounts) inspect(ctx context.Context) (accountInfo, error) {
 func (w *workerAccounts) routes(mux *http.ServeMux, respond func(http.ResponseWriter, any, error)) {
 	busy := &UpstreamError{Status: 409, Message: "The account is busy with generation or another account change."}
 	mux.HandleFunc("GET /internal/account", func(rw http.ResponseWriter, r *http.Request) {
+		withAudio := r.URL.Query().Get("include") == "audio_models"
+		if withAudio {
+			w.gate.RLock()
+			defer w.gate.RUnlock()
+		}
 		info, err := w.inspect(r.Context())
+		if withAudio && err == nil && info.Status == "ready" && info.WorkspaceID != "" {
+			if catalog, ok := w.provider.(interface {
+				unlimitedAudioModels(context.Context) ([]catalogModelLabel, error)
+			}); ok {
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				defer cancel()
+				// Older servers can reject type=audio while account inspection succeeds.
+				info.MCPUnlimAudioModels, _ = catalog.unlimitedAudioModels(ctx)
+			}
+		}
 		respond(rw, info, err)
 	})
 	mux.HandleFunc("POST /internal/account/workspace", func(rw http.ResponseWriter, r *http.Request) {

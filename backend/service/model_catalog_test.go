@@ -41,6 +41,35 @@ func TestMCPModelCatalogPaginationAndContract(t *testing.T) {
 	}
 }
 
+func TestStandaloneModelListUsesFilteredCursorPages(t *testing.T) {
+	e, fixture := mcpFixture(t, "Free", "object")
+	fixture.catalog = append(fixture.catalog, mcpTool{Name: "models_list"})
+	fixture.answers["models_list"] = []string{
+		`{"items":[{"id":"first-video"},{"id":"paid-only","supports_unlim":false},{"id":"speech","output_type":"audio"}],"next_page_token":"page-two"}`,
+		`{"items":[{"id":"second-video"}]}`,
+		`{"items":[{"id":"first-image"}]}`,
+	}
+	fixture.onCall = func(name string, args map[string]any) {
+		if name != "models_list" || args["action"] != nil || args["unlim"] != true || (args["after"] != nil && args["after"] != "page-two") {
+			t.Fatalf("unexpected standalone list call: %s %+v", name, args)
+		}
+	}
+	catalog, err := e.modelCatalog(t.Context(), true)
+	if err != nil || catalog.Source != "upstream" || !catalog.UnlimitedOnly {
+		t.Fatalf("standalone catalog=%+v error=%v", catalog, err)
+	}
+	var ids []string
+	for _, entry := range catalog.Models {
+		if entry["supports_unlim"] != true {
+			t.Fatalf("filtered model lost its Unlimited capability: %+v", entry)
+		}
+		ids = append(ids, entry["id"].(string))
+	}
+	if !slices.Equal(ids, []string{"first-video", "second-video", "first-image"}) {
+		t.Fatalf("incomplete or unfiltered model ids: %v", ids)
+	}
+}
+
 func TestPaginatedModelContractsCanExceedOrdinaryWorkerResponseLimit(t *testing.T) {
 	e, f := mcpFixture(t, "Plus", "object")
 	f.catalog = append(f.catalog, mcpTool{Name: "models_explore"})

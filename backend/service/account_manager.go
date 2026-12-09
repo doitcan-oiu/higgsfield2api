@@ -50,7 +50,7 @@ func (m *accountManager) Inspect(ctx context.Context, id string) (accountInfo, e
 	w, err := m.worker(id)
 	var info accountInfo
 	if err == nil {
-		err = w.call(ctx, "GET", "/internal/account", nil, &info)
+		err = w.call(ctx, "GET", "/internal/account?include=audio_models", nil, &info)
 	}
 	if err != nil {
 		info = accountInfo{Status: "unavailable", Workspaces: []workspaceInfo{}}

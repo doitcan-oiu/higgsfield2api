@@ -12,6 +12,19 @@ import { officialAuthorization } from './authorization-link'
 import { AuthorizationCallback } from './authorization-callback'
 import { ProxySettings } from './proxy-settings'
 
+function ModelList({ models }: { models: { id: string; name?: string }[] }) {
+  return (
+    <ul className="divide-y">
+      {models.map(({ id, name }) => (
+        <li key={id} className="py-1">
+          {name && name !== id && <span className="block">{name}</span>}
+          <code className="select-all break-all text-xs text-muted-foreground">{id}</code>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function AuthorizationLink({ href }: { href: string }) {
   const input = useRef<HTMLInputElement>(null)
   const [feedback, setFeedback] = useState('')
@@ -209,10 +222,22 @@ export function AccountDetailPanel({
                 <dd>{d.mcp_unlim_available ? '可用' : '当前不可用'}</dd>
               </div>
             )}
-            {d.mcp_unlim_available && d.mcp_unlim_models && (
+            {(d.mcp_unlim_available ?? (d.mcp_trial || d.subscription_trial)) && (
               <div className="col-span-2">
-                <dt>网关可尝试的免费模型</dt>
-                <dd>{d.mcp_unlim_models.length ? d.mcp_unlim_models.map(modelName).join('、') : '暂无匹配模型'}</dd>
+                <dt>
+                  网关 Unlimited 模型（图片、视频）
+                  {d.mcp_unlim_models && ` · ${number(d.mcp_unlim_models.length)} 个`}
+                </dt>
+                <dd>{d.mcp_unlim_models?.length ? (
+                  <ModelList models={d.mcp_unlim_models.map(id => ({ id, name: d.mcp_unlim_model_names?.[id] || modelName(id) }))} />
+                ) : (d.mcp_unlim_models ? '暂无匹配模型' : 'Higgsfield 未返回逐项模型清单')}</dd>
+              </div>
+            )}
+            {d.mcp_unlim_audio_models && d.mcp_unlim_audio_models.length > 0 && (
+              <div className="col-span-2">
+                <dt>上游支持 Unlimited 的音频模型 · {number(d.mcp_unlim_audio_models.length)} 个</dt>
+                <dd><ModelList models={d.mcp_unlim_audio_models} /></dd>
+                <dd className="text-xs text-muted-foreground">网关尚未提供音频生成接口。</dd>
               </div>
             )}
           </dl>

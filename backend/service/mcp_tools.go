@@ -552,6 +552,51 @@ func trialDetails(o toolObject) (active bool, until int64) {
 	return active && (until == 0 || until > time.Now().Unix()), until
 }
 
+func applyBalanceTrial(info *accountInfo, balance toolObject) error {
+	if active, until := trialDetails(balance); active || until != 0 || balance.object("mcp_trial") != nil || balance.object("subscription").object("mcp_trial") != nil {
+		info.MCPTrial, info.TrialExpiresAt = active, until
+	}
+	t := balance.object("free_trial")
+	if t == nil {
+		return nil
+	}
+	status := strings.ToLower(strings.TrimSpace(t.text("status")))
+	ended := status == "expired" || status == "ended" || status == "canceled" || status == "cancelled"
+	started := ended || status == "active" || status == "trialing" || t.text("kind") != "" || t.flag("unlim_available")
+
+	// An omitted flag grants nothing. Still check both dates and the counter:
+	// either can explicitly rule out an allowance reported by an older tool.
+	raw := t["unlim_available"]
+	reported := raw != nil && string(raw) != "null"
+	if !reported {
+		raw = json.RawMessage("true")
+	}
+	usable := !ended
+	var expiresAt int64
+	for _, field := range []string{"unlim_expires_at", "ends_at"} {
+		grant, err := parseMCPAllowance(toolObject{"available": raw, "remaining": t["unlim_remaining"], "expires_at": t[field]})
+		if err != nil {
+			return err
+		}
+		usable = usable && *grant.available
+		if grant.expiresAt > 0 && (expiresAt == 0 || grant.expiresAt < expiresAt) {
+			expiresAt = grant.expiresAt
+		}
+	}
+	if expiresAt > 0 {
+		info.TrialExpiresAt = expiresAt
+		started = true
+	}
+	// offered_kind and eligible describe an invitation that a paid account
+	// can also receive. Only an actual trial protects the account's credits.
+	info.MCPTrialOnly = info.MCPTrialOnly || info.MCPTrial || started
+	if reported || !usable {
+		info.MCPUnlimAvailable = &usable
+		info.MCPTrial = usable
+	}
+	return nil
+}
+
 func (m *mcpEngine) memberships(ctx context.Context) ([]toolObject, error) {
 	o, err := m.invoke(ctx, "list_workspaces", map[string]any{}, false)
 	if err != nil {
@@ -657,8 +702,8 @@ func (m *mcpEngine) inspect(ctx context.Context) (accountInfo, error) {
 	if email := b.text("email"); email != "" {
 		out.Email = email
 	}
-	if active, until := trialDetails(b); active || until != 0 || b.object("mcp_trial") != nil || b.object("subscription").object("mcp_trial") != nil {
-		out.MCPTrial, out.TrialExpiresAt = active, until
+	if err := applyBalanceTrial(&out, b); err != nil {
+		return out, err
 	}
 	if err := m.applyMCPAllowance(ctx, &out); err != nil {
 		return out, err

@@ -4,15 +4,61 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"higgsfield2api/backend/internal/workerlogin"
 )
+
+func TestAccountDetailsReadAudioCatalogWithoutAffectingRouting(t *testing.T) {
+	e, f := mcpFixture(t, "MCP Free Trial", "object")
+	f.catalog = append(f.catalog, mcpTool{Name: "models_list"}, mcpTool{Name: "models_explore"})
+	f.answers["models_explore"] = []string{
+		`{"items":[{"id":"trial_video","name":"Trial Video"}]}`,
+		`{"items":[{"id":"trial_image","name":"Trial Image"}]}`,
+	}
+	f.answers["models_list"] = []string{
+		`{"items":[{"id":"speech","name":"Speech"},{"id":"paid_audio","supports_unlim":false}],"next_page_token":"more"}`,
+		`{"items":[{"id":"music","name":"Music"}]}`,
+		`{"error":"audio catalog unavailable"}`,
+	}
+	var kinds []string
+	f.onCall = func(name string, args map[string]any) {
+		if name == "models_list" || name == "models_explore" {
+			if args["unlim"] != true {
+				t.Fatal("expected an Unlimited catalog query", args)
+			}
+			kinds = append(kinds, args["type"].(string))
+		}
+	}
+	handler := newWorkerHandler(e, Account{ID: "a"}, "worker-key", &workerAccounts{auth: e.auth, provider: e})
+	w := remote{address: "http://worker.test", account: "a", token: "worker-key", client: &http.Client{Transport: mediaTransport(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		return rec.Result(), nil
+	})}}
+	var ready accountInfo
+	if err := w.call(t.Context(), http.MethodGet, "/internal/account", nil, &ready); err != nil || !slices.Equal(kinds, []string{"video", "image"}) || ready.MCPUnlimAudioModels != nil {
+		t.Fatalf("readiness fetched audio: %v, %v", kinds, err)
+	}
+	m := newAccountManager(func(string) (remote, bool) { return w, true }, nil)
+	defer m.Close()
+	d, err := m.Inspect(t.Context(), "a")
+	want := []catalogModelLabel{{ID: "speech", Name: "Speech"}, {ID: "music", Name: "Music"}}
+	if err != nil || !slices.Equal(d.MCPUnlimAudioModels, want) || !slices.Equal(d.MCPUnlimModels, []string{"trial_video", "trial_image"}) || d.MCPUnlimModelNames["trial_image"] != "Trial Image" {
+		t.Fatalf("account model details: %+v, %v", d, err)
+	}
+	d, err = m.Inspect(t.Context(), "a")
+	if err != nil || d.Status != "ready" || d.MCPUnlimAudioModels != nil || !d.trialSupports("trial_image") {
+		t.Fatalf("optional audio lookup affected account: %+v, %v", d, err)
+	}
+}
 
 type testMCPInspector struct{ auth *mcpAuth }
 

@@ -74,6 +74,8 @@ curl -fsS "$base/v1/models" -H "Authorization: Bearer $key" | jq
 
 目录按当前项目的账号汇总图片和视频模型。上游提供的 `parameters`、`medias`、`aspect_ratios` 和 `supports_unlim` 可以直接用于构建请求。老版本 worker 缺少目录能力或账号池为空时，`catalog_source: "legacy"` 表示使用兼容清单。
 
+要核对单个试用账号，在管理台打开「账号管理 → 账号详情」。图片和视频清单按当前工作区向 Higgsfield 分页查询，显示上游模型名称。上游支持 Unlimited 的音频模型在详情中单列。网关目前提供图片和视频生成接口，具体可用的分辨率、时长和剩余权益以 Higgsfield 对该账号的确认为准。
+
 ```sh
 curl -fsS "$base/v1/models" -H "Authorization: Bearer $key" \
   | jq '.data[] | select(.id == "seedance_2_5") | {id,parameters,medias,aspect_ratios,supports_unlim}'

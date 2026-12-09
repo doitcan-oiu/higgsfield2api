@@ -55,6 +55,8 @@ export interface AccountDetail extends AccountPlan {
   status: AccountStatus
   mcp_unlim_available?: boolean
   mcp_unlim_models?: string[] | null
+  mcp_unlim_model_names?: Record<string, string>
+  mcp_unlim_audio_models?: { id: string; name?: string }[]
   name?: string
   email?: string
   credits?: number

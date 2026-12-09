@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/http"
 	"slices"
 	"sort"
@@ -23,6 +24,58 @@ func isModelCatalogPath(path string) bool {
 }
 
 func validCatalogModelID(id string) bool { return validateNativeModel(id) == nil }
+
+func catalogListTool(tools []mcpTool, names ...string) string {
+	for _, name := range names {
+		if slices.ContainsFunc(tools, func(t mcpTool) bool { return t.Name == name }) {
+			return name
+		}
+	}
+	return ""
+}
+
+// The query supplies the output type and optional Unlimited filter. Some
+// servers repeat those fields on individual rows. Honor explicit exclusions.
+func matchesCatalogFilters(row toolObject, kind string, unlimited bool) bool {
+	if row["output_type"] != nil && row.text("output_type") != kind {
+		return false
+	}
+	return !unlimited || row["supports_unlim"] == nil || row.flag("supports_unlim")
+}
+
+func (m *mcpEngine) catalogPages(ctx context.Context, tool, kind string, unlimited bool) iter.Seq2[toolObject, error] {
+	return func(yield func(toolObject, error) bool) {
+		params := map[string]any{"type": kind, "limit": 100}
+		if tool == "models_explore" {
+			params["action"] = "list"
+		}
+		if unlimited {
+			params["unlim"] = true
+		}
+		seen := map[string]bool{}
+		for page := 0; page < maxModelCatalogPages; page++ {
+			o, err := m.invoke(ctx, tool, params, false)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if !yield(o, nil) {
+				return
+			}
+			next := o.text("next_page_token")
+			if string(o["has_more"]) == "false" || (next == "" && !o.flag("has_more")) {
+				return
+			}
+			if next == "" || len(next) > 2048 || seen[next] {
+				yield(nil, toolFailure(502, "Higgsfield MCP 模型目录分页无效。", false))
+				return
+			}
+			seen[next] = true
+			params["after"] = next
+		}
+		yield(nil, toolFailure(502, "Higgsfield MCP 模型目录分页过多。", false))
+	}
+}
 
 type modelCatalog struct {
 	Models        []map[string]any `json:"models"`
@@ -67,23 +120,15 @@ func (m *mcpEngine) modelCatalog(ctx context.Context, unlimited bool) (modelCata
 	if err != nil {
 		return modelCatalog{}, err
 	}
-	if !slices.ContainsFunc(tools, func(t mcpTool) bool { return t.Name == "models_explore" }) {
+	tool := catalogListTool(tools, "models_explore", "models_list")
+	if tool == "" {
 		return legacyModelCatalog(unlimited), nil
 	}
 	result := modelCatalog{Models: []map[string]any{}, Source: "upstream", UnlimitedOnly: unlimited}
 	seenModels := map[string]bool{}
 	catalogBytes := 128 // Response envelope and delimiters.
 	for _, kind := range []string{"video", "image"} {
-		params := map[string]any{"action": "list", "type": kind, "limit": 100}
-		if unlimited {
-			params["unlim"] = true
-		}
-		seenPages := map[string]bool{}
-		for page := 0; ; page++ {
-			if page >= maxModelCatalogPages {
-				return modelCatalog{}, toolFailure(502, "Higgsfield MCP 模型目录分页过多。", false)
-			}
-			o, err := m.invoke(ctx, "models_explore", params, false)
+		for o, err := range m.catalogPages(ctx, tool, kind, unlimited) {
 			if err != nil {
 				return modelCatalog{}, err
 			}
@@ -92,12 +137,15 @@ func (m *mcpEngine) modelCatalog(ctx context.Context, unlimited bool) (modelCata
 				return modelCatalog{}, toolFailure(502, "Higgsfield MCP 模型目录格式无效。", false)
 			}
 			for _, row := range rows {
-				if unlimited && !row.flag("supports_unlim") {
+				if !matchesCatalogFilters(row, kind, unlimited) {
 					continue
 				}
 				entry := publicModel(row, kind)
 				if entry == nil || seenModels[row.text("id")] {
 					continue
+				}
+				if unlimited {
+					entry["supports_unlim"] = true
 				}
 				encoded, err := json.Marshal(entry)
 				catalogBytes += len(encoded) + 1
@@ -107,15 +155,6 @@ func (m *mcpEngine) modelCatalog(ctx context.Context, unlimited bool) (modelCata
 				seenModels[row.text("id")] = true
 				result.Models = append(result.Models, entry)
 			}
-			if !o.flag("has_more") {
-				break
-			}
-			next := o.text("next_page_token")
-			if next == "" || len(next) > 2048 || seenPages[next] {
-				return modelCatalog{}, toolFailure(502, "Higgsfield MCP 模型目录分页无效。", false)
-			}
-			seenPages[next] = true
-			params["after"] = next
 		}
 	}
 	return result, nil
@@ -159,8 +198,8 @@ func (m *mcpEngine) modelCatalogUnlimited(ctx context.Context) (bool, error) {
 	if trial := reportedSubscriptionTrial(balance); trial.Source != "" {
 		info.subscriptionTrial = trial
 	}
-	if active, expires := trialDetails(balance); active || expires != 0 {
-		info.MCPTrial, info.TrialExpiresAt = active, expires
+	if err := applyBalanceTrial(&info, balance); err != nil {
+		return false, err
 	}
 	if err := m.applyMCPAllowance(ctx, &info); err != nil {
 		return false, err

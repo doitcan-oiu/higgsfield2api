@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"slices"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +22,7 @@ type mcpAllowance struct {
 	available *bool
 	expiresAt int64
 	models    []string
+	names     map[string]string
 }
 
 type mcpAllowanceCache struct {
@@ -51,7 +52,7 @@ func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil && v.available == nil && cache.value.available != nil && *cache.value.available {
+		if err == nil && info.MCPUnlimAvailable == nil && v.available == nil && cache.value.available != nil && *cache.value.available {
 			// A previously confirmed source disappearing is not a transition
 			// to a credit-funded subscription.
 			err = toolFailure(503, "Higgsfield 暂未确认当前工作区的 MCP 免费生成额度，请稍后重试。", false)
@@ -73,19 +74,24 @@ func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) er
 		return cache.err
 	}
 	v := cache.value
-	info.MCPUnlimAvailable = v.available
+	// Both balance and catalog can report a workspace allowance. A denial
+	// from either source still applies, including on a cached catalog hit.
+	if v.available != nil && (info.MCPUnlimAvailable == nil || !*v.available) {
+		info.MCPUnlimAvailable = v.available
+	}
 	info.MCPUnlimModels = v.models
+	info.MCPUnlimModelNames = v.names
 	// The expiry remains useful for display after the allowance is exhausted
 	// or has expired; availability controls whether it can still be used.
-	if v.expiresAt > 0 {
+	if v.expiresAt > 0 && (info.TrialExpiresAt == 0 || v.expiresAt < info.TrialExpiresAt) {
 		info.TrialExpiresAt = v.expiresAt
 	}
-	if v.available != nil && *v.available {
+	if info.MCPUnlimAvailable != nil && *info.MCPUnlimAvailable {
 		info.MCPTrial = true
 	}
 	if info.Source == "upstream" && info.Lifecycle == "active" {
 		cache.trialOnly = false
-	} else if info.MCPTrial || info.TrialExpiresAt > 0 {
+	} else if info.MCPTrialOnly || info.MCPTrial || info.TrialExpiresAt > 0 || (v.available != nil && *v.available) {
 		cache.trialOnly = true
 	}
 	info.MCPTrialOnly = cache.trialOnly
@@ -97,20 +103,22 @@ func (m *mcpEngine) readMCPAllowance(ctx context.Context) (mcpAllowance, error) 
 	if err != nil {
 		return mcpAllowance{}, err
 	}
-	if !slices.ContainsFunc(catalog, func(tool mcpTool) bool { return tool.Name == "models_explore" }) {
+	// The combined tool can also report the selected workspace's allowance.
+	tool := catalogListTool(catalog, "models_explore", "models_list")
+	if tool == "" {
 		// Older MCP servers supply entitlement information only on balance and workspaces.
 		return mcpAllowance{}, nil
 	}
-	video, err := m.mediaAllowance(ctx, "video")
+	video, err := m.mediaAllowance(ctx, tool, "video")
 	if err != nil || video.models == nil {
 		// Older catalogs report only a workspace-wide flag.
 		return video, err
 	}
-	image, err := m.mediaAllowance(ctx, "image")
+	image, err := m.mediaAllowance(ctx, tool, "image")
 	if err != nil {
 		return mcpAllowance{}, err
 	}
-	out := mcpAllowance{models: []string{}}
+	out := mcpAllowance{models: []string{}, names: map[string]string{}}
 	for _, media := range []mcpAllowance{video, image} {
 		if media.available != nil && *media.available {
 			out.available = media.available
@@ -134,27 +142,26 @@ func (m *mcpEngine) readMCPAllowance(ctx context.Context) (mcpAllowance, error) 
 	for _, media := range []mcpAllowance{video, image} {
 		if (media.available == nil && out.available == nil) || (media.available != nil && *media.available) {
 			out.models = append(out.models, media.models...)
+			maps.Copy(out.names, media.names)
 		}
 	}
 	return out, nil
 }
 
-func (m *mcpEngine) mediaAllowance(ctx context.Context, kind string) (mcpAllowance, error) {
-	params := map[string]any{"action": "list", "type": kind, "unlim": true, "limit": 100}
+func (m *mcpEngine) mediaAllowance(ctx context.Context, tool, kind string) (mcpAllowance, error) {
 	var value mcpAllowance
-	seen := map[string]bool{}
 	seenModels := map[string]bool{}
-	for page := 0; page < maxModelCatalogPages; page++ {
-		o, err := m.invoke(ctx, "models_explore", params, false)
+	for o, err := range m.catalogPages(ctx, tool, kind, true) {
 		if err != nil {
 			return mcpAllowance{}, err
 		}
-		if len(seen) == 0 {
+		if value.models == nil {
 			value, err = catalogAllowance(o)
 			if err != nil || o["items"] == nil {
 				return value, err
 			}
 			value.models = []string{}
+			value.names = map[string]string{}
 		}
 		rows := o.records("items")
 		if rows == nil {
@@ -162,28 +169,25 @@ func (m *mcpEngine) mediaAllowance(ctx context.Context, kind string) (mcpAllowan
 		}
 		for _, row := range rows {
 			id := row.text("id")
-			if validCatalogModelID(id) && row.flag("supports_unlim") && !seenModels[id] {
+			if validCatalogModelID(id) && matchesCatalogFilters(row, kind, true) && !seenModels[id] {
 				seenModels[id] = true
 				value.models = append(value.models, id)
+				if name := strings.TrimSpace(row.text("name")); name != "" {
+					value.names[id] = name
+				}
 			}
 		}
-		if !o.flag("has_more") {
-			return value, nil
-		}
-		next := o.text("next_page_token")
-		if next == "" || len(next) > 2048 || seen[next] {
-			return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费模型目录分页无效。", false)
-		}
-		seen[next] = true
-		params["after"] = next
 	}
-	return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费模型目录分页过多。", false)
+	return value, nil
 }
 
 func catalogAllowance(o toolObject) (mcpAllowance, error) {
 	// Only the top-level unlim block describes the caller's allowance.
 	// items[].supports_unlim describes the individual model, even for non-trial accounts.
-	u := o.object("unlim")
+	return parseMCPAllowance(o.object("unlim"))
+}
+
+func parseMCPAllowance(u toolObject) (mcpAllowance, error) {
 	if u == nil || u["available"] == nil || string(u["available"]) == "null" {
 		return mcpAllowance{}, nil
 	}
