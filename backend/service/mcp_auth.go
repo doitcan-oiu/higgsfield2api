@@ -47,6 +47,8 @@ type mcpTokens struct {
 	Access   string `json:"access_token"`
 	Refresh  string `json:"refresh_token,omitempty"`
 	Expiry   int64  `json:"expires_at,omitempty"`
+	Email    string `json:"email,omitempty"`
+	Name     string `json:"name,omitempty"`
 	// Keep the active client with its tokens so a canceled reauthorization
 	// cannot replace the client needed to refresh an existing account.
 	Client *mcpOAuthClient `json:"oauth_client,omitempty"`
@@ -347,6 +349,7 @@ func (a *mcpAuth) exchange(ctx context.Context, c mcpOAuthClient, form url.Value
 	var reply struct {
 		Access  string `json:"access_token"`
 		Refresh string `json:"refresh_token"`
+		IDToken string `json:"id_token"`
 		Type    string `json:"token_type"`
 		Expires *int64 `json:"expires_in"`
 	}
@@ -362,6 +365,7 @@ func (a *mcpAuth) exchange(ctx context.Context, c mcpOAuthClient, form url.Value
 		return mcpTokens{}, errors.New("unsupported OAuth token response")
 	}
 	record := mcpTokens{ClientID: c.ID, Client: &c, Access: reply.Access, Refresh: reply.Refresh}
+	record.Name, record.Email = mcpTokenProfile(reply.IDToken)
 	if expires > 0 {
 		record.Expiry = time.Now().Unix() + expires
 	}
@@ -456,6 +460,14 @@ func (a *mcpAuth) token(ctx context.Context) (string, error) {
 	}
 	if out.Refresh == "" {
 		out.Refresh = v.Refresh
+	}
+	// Refresh responses may omit identity claims. Keep the profile from the
+	// successful login; a new authorization always starts with a fresh record.
+	if out.Email == "" {
+		out.Email = v.Email
+	}
+	if out.Name == "" {
+		out.Name = v.Name
 	}
 	if err := a.save("credentials.json", out); err != nil {
 		return "", err

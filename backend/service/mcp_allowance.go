@@ -71,11 +71,13 @@ func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) er
 	v := cache.value
 	info.MCPUnlimAvailable = v.available
 	info.MCPUnlimModels = v.models
+	// The expiry remains useful for display after the allowance is exhausted
+	// or has expired; availability controls whether it can still be used.
+	if v.expiresAt > 0 {
+		info.TrialExpiresAt = v.expiresAt
+	}
 	if v.available != nil && *v.available {
 		info.MCPTrial = true
-		if v.expiresAt > 0 {
-			info.TrialExpiresAt = v.expiresAt
-		}
 	}
 	return nil
 }
@@ -109,6 +111,15 @@ func (m *mcpEngine) readMCPAllowance(ctx context.Context) (mcpAllowance, error) 
 	}
 	if out.available == nil && video.available != nil && image.available != nil {
 		out.available = video.available // Both media catalogs explicitly reported false.
+	}
+	if out.available != nil && !*out.available {
+		// Preserve the reported end date even when neither catalog is usable.
+		// An unavailable media catalog must not shorten an available one's term.
+		for _, media := range []mcpAllowance{video, image} {
+			if media.expiresAt > 0 && (out.expiresAt == 0 || media.expiresAt < out.expiresAt) {
+				out.expiresAt = media.expiresAt
+			}
+		}
 	}
 	for _, media := range []mcpAllowance{video, image} {
 		if (media.available == nil && out.available == nil) || (media.available != nil && *media.available) {
@@ -170,20 +181,27 @@ func catalogAllowance(o toolObject) (mcpAllowance, error) {
 		return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费生成额度格式无效。", false)
 	}
 	var end int64
-	if raw := u["expires_at"]; available && raw != nil && string(raw) != "null" {
+	if raw := u["expires_at"]; raw != nil && string(raw) != "null" {
 		var stamp string
+		valid := false
 		if json.Unmarshal(raw, &end) == nil && end > 0 {
+			valid = true
 			if end >= 1e12 {
 				end /= 1000
 			}
 		} else if json.Unmarshal(raw, &stamp) == nil {
 			dt, err := time.Parse(time.RFC3339, strings.TrimSpace(stamp))
-			if err != nil {
+			if err == nil {
+				end, valid = dt.Unix(), true
+			}
+		}
+		if !valid {
+			if available {
 				return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费生成额度到期时间无效。", false)
 			}
-			end = dt.Unix()
-		} else {
-			return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费生成额度到期时间无效。", false)
+			// Older servers may use empty or invalid date placeholders when
+			// no allowance is available. Display metadata must not break login.
+			end = 0
 		}
 	}
 	if raw := u["remaining"]; raw != nil && string(raw) != "null" {

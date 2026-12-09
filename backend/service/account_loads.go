@@ -29,7 +29,7 @@ func loadPage(rows []accountRow, active int, settings configView, query string, 
 		if r.Enabled {
 			out.ReadyAccounts++
 		}
-		if needle == "" || strings.Contains(strings.ToLower(r.ID), needle) || strings.Contains(strings.ToLower(r.Email), needle) {
+		if needle == "" || strings.Contains(strings.ToLower(r.ID), needle) || strings.Contains(strings.ToLower(r.Email), needle) || strings.Contains(strings.ToLower(r.Name), needle) {
 			matches = append(matches, r)
 		}
 	}

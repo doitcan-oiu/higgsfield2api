@@ -20,6 +20,15 @@ export function dateTime(epoch: number, short = false) {
 }
 export const number = (v: number) => new Intl.NumberFormat('zh-CN').format(v)
 
+export function accountName(account: { name?: string; email?: string; id?: string }) {
+  return account.name?.trim() || account.email?.trim() || account.id || 'Higgsfield 账号'
+}
+
+export function trialExpiryLabel(expiresAt?: number) {
+  if (!expiresAt) return '上游未提供到期时间'
+  return (expiresAt <= Date.now() / 1000 ? '已到期 · ' : '') + dateTime(expiresAt)
+}
+
 const creditNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 21 })
 
 function actualCredits(used: number | null, status?: JobStatus) {

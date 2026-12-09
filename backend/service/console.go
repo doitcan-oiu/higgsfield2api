@@ -135,6 +135,7 @@ type accountRow struct {
 	MaintenanceUntil  int64  `json:"maintenance_until,omitempty"`
 	Status            string `json:"status"`
 	Email             string `json:"email,omitempty"`
+	Name              string `json:"name,omitempty"`
 	Deletable         bool   `json:"deletable"`
 	Onboarding        bool   `json:"onboarding,omitempty"`
 }
@@ -165,7 +166,7 @@ func (c *console) accountRows(ctx context.Context) ([]accountRow, int, error) {
 		if !managed && !info.Configured && info.Status != "ready" && info.Status != "workspace_required" && state.Active == 0 && state.MaintenanceUntil <= time.Now().Unix() {
 			continue
 		}
-		rows = append(rows, accountRow{ID: id, Enabled: info.Status == "ready", Active: state.Active, CooldownUntil: state.CooldownUntil, MaintenanceUntil: state.MaintenanceUntil, Status: info.Status, Email: info.Email, Plan: info.Plan, subscriptionTrial: notes.display(id, info), MCPTrial: info.MCPTrial, MCPUnlimAvailable: info.MCPUnlimAvailable, TrialExpiresAt: info.TrialExpiresAt, Deletable: managed, Onboarding: temporary[id]})
+		rows = append(rows, accountRow{ID: id, Enabled: info.Status == "ready", Active: state.Active, CooldownUntil: state.CooldownUntil, MaintenanceUntil: state.MaintenanceUntil, Status: info.Status, Email: info.Email, Name: info.Name, Plan: info.Plan, subscriptionTrial: notes.display(id, info), MCPTrial: info.MCPTrial, MCPUnlimAvailable: info.MCPUnlimAvailable, TrialExpiresAt: info.TrialExpiresAt, Deletable: managed, Onboarding: temporary[id]})
 	}
 	active := 0
 	for _, state := range states {

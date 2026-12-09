@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useResource } from '@/hooks/use-resource'
 import { accountPath, errorMessage, request, type AccountDetail, type LoginFlow } from '@/lib/api'
-import { accountLabels, accountPlanLabel, dateTime, modelName, number } from '@/lib/display'
+import { accountLabels, accountName, accountPlanLabel, dateTime, modelName, number, trialExpiryLabel } from '@/lib/display'
 import { officialAuthorization } from './authorization-link'
 import { AuthorizationCallback } from './authorization-callback'
 import { ProxySettings } from './proxy-settings'
@@ -169,7 +169,10 @@ export function AccountDetailPanel({
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="break-all font-semibold">{d.email || selected.id}</p>
+              <p className="break-all font-semibold">{accountName({ ...d, id: selected.id })}</p>
+              {d.email && d.email !== accountName(d) && (
+                <p className="break-all text-xs text-muted-foreground">{d.email}</p>
+              )}
               <p className="text-xs text-muted-foreground">{accountPlanLabel(d) || 'Higgsfield 账号'}</p>
             </div>
             <Badge value={d.status}>{accountLabels[d.status]}</Badge>
@@ -190,14 +193,14 @@ export function AccountDetailPanel({
             {d.subscription_trial_source === 'upstream' && (
               <div className="col-span-2">
                 <dt>订阅试用</dt>
-                <dd>{d.subscription_trial_expires_at ? '到期时间 · ' + dateTime(d.subscription_trial_expires_at)
-                  : d.subscription_trial ? 'Higgsfield 已确认' : '当前无订阅试用'}</dd>
+                <dd>{d.subscription_trial_expires_at || d.subscription_trial
+                  ? trialExpiryLabel(d.subscription_trial_expires_at) : '当前无订阅试用'}</dd>
               </div>
             )}
             {(d.mcp_trial || Boolean(d.trial_expires_at)) && (
               <div className="col-span-2">
-                <dt>MCP 试用</dt>
-                <dd>{d.trial_expires_at ? '到期时间 · ' + dateTime(d.trial_expires_at) : '已确认'}</dd>
+                <dt>MCP 试用到期时间</dt>
+                <dd>{trialExpiryLabel(d.trial_expires_at)}</dd>
               </div>
             )}
             {typeof d.mcp_unlim_available === 'boolean' && (

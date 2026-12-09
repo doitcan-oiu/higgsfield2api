@@ -137,3 +137,77 @@ func TestMCPAllowanceLegacyAndOutage(t *testing.T) {
 		t.Fatal("outage treated as a paid plan")
 	}
 }
+
+func TestAccountInspectionPreservesMCPTrialExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name, catalog string
+		expiresAt     int64
+		available     bool
+	}{
+		{"active", `{"available":true,"expires_at":"2099-01-01T00:00:00Z"}`, 4070908800, true},
+		{"expired", `{"available":true,"expires_at":"2000-01-01T00:00:00Z"}`, 946684800, false},
+		{"unavailable expired", `{"available":false,"expires_at":"2000-01-01T08:00:00+08:00"}`, 946684800, false},
+		{"exhausted", `{"available":true,"remaining":0,"expires_at":4070908800}`, 4070908800, false},
+		{"unavailable milliseconds", `{"available":false,"expires_at":4070908800000}`, 4070908800, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f := mcpFixture(t, "Free", "object")
+			f.catalog = append(f.catalog, mcpTool{Name: "models_explore"})
+			f.answers["models_explore"] = []string{`{"unlim":` + tc.catalog + `,"items":[]}`, `{"unlim":` + tc.catalog + `,"items":[]}`}
+			info, err := e.inspect(t.Context())
+			if err != nil || info.Status != "ready" || info.TrialExpiresAt != tc.expiresAt || info.MCPUnlimAvailable == nil || *info.MCPUnlimAvailable != tc.available || info.MCPTrial != tc.available {
+				t.Fatalf("inspection: %+v, %v", info, err)
+			}
+			// The worker response must keep the date even when its active flag is omitted.
+			raw, err := json.Marshal(info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded accountInfo
+			if err := json.Unmarshal(raw, &decoded); err != nil || decoded.TrialExpiresAt != tc.expiresAt {
+				t.Fatalf("worker response lost expiry: %s (%v)", raw, err)
+			}
+		})
+	}
+}
+
+func TestMCPMediaExpiryUsesAvailableCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name, video, image string
+		expiresAt          int64
+	}{
+		{"available image", `{"available":false,"expires_at":946684800}`, `{"available":true,"expires_at":4070908800}`, 4070908800},
+		{"available without expiry", `{"available":true}`, `{"available":false,"expires_at":946684800}`, 0},
+		{"earliest available", `{"available":true,"expires_at":4070908900}`, `{"available":true,"expires_at":4070908800}`, 4070908800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f := mcpFixture(t, "Free", "object")
+			f.catalog = append(f.catalog, mcpTool{Name: "models_explore"})
+			f.answers["models_explore"] = []string{`{"unlim":` + tc.video + `,"items":[]}`, `{"unlim":` + tc.image + `,"items":[]}`}
+			info, err := e.inspect(t.Context())
+			if err != nil || !info.MCPTrial || info.TrialExpiresAt != tc.expiresAt {
+				t.Fatalf("mixed media allowances: %+v (%v)", info, err)
+			}
+		})
+	}
+}
+
+func TestUnavailableMCPAllowanceIgnoresInvalidExpiry(t *testing.T) {
+	for _, stamp := range []string{`0`, `""`, `"invalid"`, `-1`, `{}`} {
+		for _, available := range []bool{false, true} {
+			raw, _ := json.Marshal(map[string]any{"unlim": map[string]any{"available": available, "expires_at": json.RawMessage(stamp)}})
+			var object toolObject
+			if err := json.Unmarshal(raw, &object); err != nil {
+				t.Fatal(err)
+			}
+			got, err := catalogAllowance(object)
+			if available {
+				if err == nil {
+					t.Fatalf("invalid expiry enabled an allowance: %s", raw)
+				}
+			} else if err != nil || got.available == nil || *got.available || got.expiresAt != 0 {
+				t.Fatalf("unavailable allowance: %s => %+v (%v)", raw, got, err)
+			}
+		}
+	}
+}

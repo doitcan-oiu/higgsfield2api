@@ -31,7 +31,7 @@ import {
 } from '@/components/ui/table'
 import { useResource } from '@/hooks/use-resource'
 import { errorMessage, query, request, type Account, type LogEntry, type Page } from '@/lib/api'
-import { dateTime, levelLabels, logCredits } from '@/lib/display'
+import { accountName, dateTime, levelLabels, logCredits } from '@/lib/display'
 
 const severity = {
   info: {
@@ -189,7 +189,7 @@ export function Logs() {
               <SelectItem value="__all__">全部账号</SelectItem>
               {accounts.data?.items.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
-                  {a.email || a.id}
+                  {accountName(a)}
                 </SelectItem>
               ))}
             </SelectContent>

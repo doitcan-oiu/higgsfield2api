@@ -38,7 +38,7 @@ import {
   type LoginFlow,
   type ProxyChoice,
 } from '@/lib/api'
-import { accountPlanLabel, number } from '@/lib/display'
+import { accountName, accountPlanLabel, number, trialExpiryLabel } from '@/lib/display'
 import { AccountDetailPanel, type SelectedAccount } from './account-detail'
 import { pendingAccount, rememberAccount } from './authorization-link'
 import { ProxyForm } from './proxy-settings'
@@ -236,6 +236,7 @@ export function Accounts() {
                   <TableRow>
                     <TableHead>账号</TableHead>
                     <TableHead>套餐</TableHead>
+                    <TableHead>试用到期时间</TableHead>
                     <TableHead>账号状态</TableHead>
                     <TableHead>进行中任务</TableHead>
                     <TableHead>操作</TableHead>
@@ -245,14 +246,25 @@ export function Accounts() {
                   {rows.map((a) => (
                     <TableRow key={a.id}>
                       <TableCell>
-                        <p className="font-medium">{a.email || a.id}</p>
-                        {a.email && <p className="text-xs text-muted-foreground">{a.id}</p>}
+                        <p className="font-medium">{accountName(a)}</p>
+                        {a.email && a.email !== accountName(a) && (
+                          <p className="text-xs text-muted-foreground">{a.email}</p>
+                        )}
                       </TableCell>
                       <TableCell>
                         {accountPlanLabel(a) || '—'}
                         {a.subscription_trial_source === 'manual' && a.subscription_trial && (
                           <p className="text-xs text-muted-foreground">管理员标记</p>
                         )}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {(a.subscription_trial || !!a.subscription_trial_expires_at) && (
+                          <p>订阅 · {trialExpiryLabel(a.subscription_trial_expires_at)}</p>
+                        )}
+                        {(a.mcp_trial || !!a.trial_expires_at) && (
+                          <p>MCP · {trialExpiryLabel(a.trial_expires_at)}</p>
+                        )}
+                        {!a.subscription_trial && !a.subscription_trial_expires_at && !a.mcp_trial && !a.trial_expires_at && '—'}
                       </TableCell>
                       <TableCell>
                         <AccountSchedule account={a} />
@@ -329,7 +341,7 @@ export function Accounts() {
                 ? '新账号代理'
                 : starting
                   ? '连接 Higgsfield'
-                  : selectedRow?.email || '管理账号 ' + (selected?.id || '')}
+                  : selectedRow ? accountName(selectedRow) : '管理账号'}
             </DialogTitle>
             <DialogDescription>
               {customizingProxy
@@ -376,7 +388,7 @@ export function Accounts() {
           <AlertDialogHeader>
             <AlertDialogTitle>删除账号</AlertDialogTitle>
             <AlertDialogDescription>
-              确认从此网关删除 {removing?.email || removing?.id}{' '}
+              确认从此网关删除 {removing ? accountName(removing) : ''}{' '}
               及其本地授权？删除后该账号将停止接收任务。
             </AlertDialogDescription>
           </AlertDialogHeader>

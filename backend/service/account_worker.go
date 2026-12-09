@@ -26,6 +26,7 @@ type accountInfo struct {
 	Status            string          `json:"status"`
 	Configured        bool            `json:"configured,omitempty"`
 	Email             string          `json:"email,omitempty"`
+	Name              string          `json:"name,omitempty"`
 	Plan              string          `json:"plan,omitempty"`
 	Credits           *float64        `json:"credits,omitempty"`
 	WorkspaceID       string          `json:"workspace_id,omitempty"`

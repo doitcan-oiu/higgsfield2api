@@ -14,7 +14,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { useResource } from '@/hooks/use-resource'
 import { query, type AccountLoads as LoadPage } from '@/lib/api'
-import { number } from '@/lib/display'
+import { accountName, number } from '@/lib/display'
 
 export function AccountLoads({ refreshToken }: { refreshToken: number }) {
   const [input, setInput] = useState('')
@@ -67,7 +67,7 @@ export function AccountLoads({ refreshToken }: { refreshToken: number }) {
           <Input
             type="search"
             aria-label="搜索账号负载"
-            placeholder="按邮箱或账号 ID 搜索"
+            placeholder="按姓名、邮箱或账号 ID 搜索"
             value={input}
             onChange={(e) => setInput(e.target.value)}
           />
@@ -93,8 +93,8 @@ export function AccountLoads({ refreshToken }: { refreshToken: number }) {
                     key={a.id}
                     className="grid min-h-10 grid-cols-[minmax(0,1fr)_4.25rem_4rem] items-center gap-2 py-2"
                   >
-                    <p className="truncate text-sm font-medium" title={a.email || a.id}>
-                      {a.email || a.id}
+                    <p className="truncate text-sm font-medium" title={a.email || accountName(a)}>
+                      {accountName(a)}
                     </p>
                     <AccountSchedule account={a} />
                     <span
@@ -111,7 +111,7 @@ export function AccountLoads({ refreshToken }: { refreshToken: number }) {
             <Empty
               title={search ? '未找到匹配账号' : '尚未添加账号'}
               description={
-                search ? '请更换邮箱或账号 ID 查询。' : '添加并授权账号后，就可以在这里查看负载。'
+                search ? '请更换姓名、邮箱或账号 ID 查询。' : '添加并授权账号后，就可以在这里查看负载。'
               }
             />
           )

@@ -37,6 +37,7 @@ export interface AccountPlan {
 }
 export interface Account extends AccountPlan {
   status: AccountStatus
+  name?: string
   email?: string
   deletable: boolean
   onboarding?: boolean
@@ -54,6 +55,7 @@ export interface AccountDetail extends AccountPlan {
   status: AccountStatus
   mcp_unlim_available?: boolean
   mcp_unlim_models?: string[] | null
+  name?: string
   email?: string
   credits?: number
   workspace_id?: string

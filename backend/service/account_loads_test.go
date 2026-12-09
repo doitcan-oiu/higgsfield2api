@@ -21,6 +21,11 @@ func TestAccountLoadsManyAccounts(t *testing.T) {
 	if p.Total != 1 || p.TotalAccounts != 137 || p.Page != 1 || len(p.Items) != 1 || p.Items[0].Email != "studio111@example.test" {
 		t.Fatalf("unexpected search %+v", p)
 	}
+	rows[111].Name = "Example User"
+	p = loadPage(rows, 4, cfg, "eXaMpLe UsEr", 1, 5)
+	if p.Total != 1 || len(p.Items) != 1 || p.Items[0].ID != "account-111" {
+		t.Fatalf("unexpected name search %+v", p)
+	}
 	p = loadPage(rows, 4, cfg, "no matches", 2, 5)
 	if p.Page != 1 || p.Items == nil || len(p.Items) != 0 {
 		t.Fatalf("unexpected empty page %+v", p)

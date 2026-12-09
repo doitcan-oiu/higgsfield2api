@@ -491,6 +491,7 @@ func (m *mcpEngine) inspect(ctx context.Context) (accountInfo, error) {
 	}
 	out.Configured = true
 	rows, err := m.memberships(ctx)
+	out.Name, out.Email = m.auth.profile()
 	var upstream *UpstreamError
 	if needsMCPLogin(err) {
 		return out, nil
@@ -527,7 +528,9 @@ func (m *mcpEngine) inspect(ctx context.Context) (accountInfo, error) {
 			out.Plan = reportedPlan(w)
 			out.subscriptionTrial = reportedSubscriptionTrial(w)
 			out.Credits = w.number("credits", "available_credits")
-			out.Email = w.text("email")
+			if email := w.text("email"); email != "" {
+				out.Email = email
+			}
 			out.MCPTrial, out.TrialExpiresAt = trialDetails(w)
 		}
 	}

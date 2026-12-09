@@ -31,7 +31,7 @@ import {
   type JobKind,
   type Page,
 } from '@/lib/api'
-import { dateTime, jobCredits, jobLabels, modelName } from '@/lib/display'
+import { accountName, dateTime, jobCredits, jobLabels, modelName } from '@/lib/display'
 const kindLabels = { image: '图片任务', video: '视频任务' } as const
 
 interface JobMedia {
@@ -411,7 +411,7 @@ function Jobs({ kind }: { kind: JobKind }) {
             }}
             options={[
               { value: '*', label: '全部账号' },
-              ...(accounts.data?.items || []).map((a) => ({ value: a.id, label: a.email || a.id })),
+              ...(accounts.data?.items || []).map((a) => ({ value: a.id, label: accountName(a) })),
             ]}
           />
         </form>
