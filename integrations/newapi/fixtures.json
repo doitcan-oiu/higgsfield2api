@@ -30,9 +30,9 @@
       "expected":{"requests":1}
     },
     {
-      "name":"return draft reference and known input estimate","hook":"protocols","path":["openai_video","render"],
-      "args":[{},{"data":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"estimated"}}],
-      "expected":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"estimated"}
+      "name":"return draft reference and tokenized prompt count","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"local_tokenizer"}}],
+      "expected":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"local_tokenizer"}
     },
     {
       "name":"default omitted video model to Seedance 2.5",
@@ -109,29 +109,29 @@
       "expected":{"size":"1280x720","seconds":"5"}
     },
     {
-      "name":"preserve estimated tokens without exposing private usage metadata","hook":"protocols","path":["openai_video","render"],
-      "args":[{},{"status":"SUCCESS","data":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011,"internal":"private"},"usage_source":"estimated"}}],
-      "expected":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011},"usage_source":"estimated"}
+      "name":"expose only the tokenized prompt count","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"internal":"private"},"usage_source":"local_tokenizer"}}],
+      "expected":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11},"usage_source":"local_tokenizer"}
     },
     {
-      "name":"preserve nonzero input tokens and combined total","hook":"protocols","path":["openai_video","render"],
-      "args":[{},{"status":"SUCCESS","data":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":112},"usage_source":"estimated"}}],
-      "expected":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":112},"usage_source":"estimated"}
+      "name":"empty prompt has zero tokens even on a media task","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"usage":{"prompt_tokens":0},"usage_source":"local_tokenizer"}}],
+      "expected":{"usage":{"prompt_tokens":0},"usage_source":"local_tokenizer"}
     },
     {
-      "name":"historical tasks keep output tokens without fabricating input or total","hook":"protocols","path":["openai_video","render"],
-      "args":[{},{"data":{"seconds":"5","usage":{"completion_tokens":108000},"usage_source":"estimated"}}],
-      "expected":{"seconds":"5","usage":{"completion_tokens":108000},"usage_source":"estimated"}
+      "name":"omit cached multimodal estimates","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"seconds":"5","usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":112},"usage_source":"estimated"}}],
+      "expected":{"seconds":"5"}
     },
     {
       "name":"token display does not change seconds settlement","hook":"extractUsageOnComplete",
-      "args":[{},{},{"seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011},"usage_source":"estimated"}],
+      "args":[{},{},{"seconds":"5","usage":{"prompt_tokens":11},"usage_source":"local_tokenizer"}],
       "expected":{"requests":1,"seconds":5}
     },
     {
-      "name":"omit inconsistent input total while retaining output estimate","hook":"protocols","path":["openai_video","render"],
-      "args":[{},{"data":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":100},"usage_source":"estimated"}}],
-      "expected":{"usage":{"completion_tokens":100},"usage_source":"estimated"}
+      "name":"old prompt estimate may contain images even without completion data","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"usage":{"prompt_tokens":12},"usage_source":"estimated"}}],
+      "expected":{}
     },
     {
       "name":"expose MP4 artifact","hook":"listArtifacts","args":[{"status":"SUCCESS"}],

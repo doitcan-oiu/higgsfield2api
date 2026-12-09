@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestAutomaticVideoUsageCanReadArtifactHeader(t *testing.T) {
+func TestAutomaticVideoSizeCanReadArtifactHeader(t *testing.T) {
 	clip := nativeTestMP4("isom", 7)
 	g := gateway{media: &http.Client{Transport: mediaTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Range") != "bytes=0-1048575" || r.Header.Get("Authorization") != "" {
@@ -20,7 +20,7 @@ func TestAutomaticVideoUsageCanReadArtifactHeader(t *testing.T) {
 	})}}
 	state := JobState{Status: "completed", ResultURL: "https://media.example/asset.mp4", VideoOutput: &videoOutput{Seconds: 7.25}}
 	g.fillVideoOutput(t.Context(), Job{Kind: "video", Size: "auto"}, &state)
-	seconds, size, _ := state.VideoOutput.values()
+	seconds, size := state.VideoOutput.values()
 	if seconds != "7.25" || size != "1280x720" {
 		t.Fatal("missing geometry or overwritten receipt", state.VideoOutput)
 	}
@@ -38,9 +38,8 @@ func TestMultimodalVideoUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage := videoUsage(job)
-	if job.InputVideoMS != 5000 || usage["prompt_tokens"] != 1 || usage["completion_tokens"] != 216000 || usage["total_tokens"] != 216001 {
-		t.Fatalf("unexpected multimodal estimate: %+v, %v", job, usage)
+	if job.PromptTokens == nil || *job.PromptTokens != 1 {
+		t.Fatalf("media changed the count for hello: %+v", job)
 	}
 	p.Params["mode"] = "video_edit"
 	job, err = describeVideo(p, nil)
@@ -49,8 +48,8 @@ func TestMultimodalVideoUsage(t *testing.T) {
 	}
 	p.Medias[0].Data = nativeTestMP4("isom", 0)
 	job, err = describeVideo(p, nil)
-	if err != nil || job.InputVideoMS != -1 || len(videoUsage(job)) != 1 {
-		t.Fatalf("unknown duration produced total: %+v, %v", job, err)
+	if err != nil || job.Seconds != "" || job.PromptTokens == nil || *job.PromptTokens != 1 {
+		t.Fatalf("unknown duration changed prompt count: %+v, %v", job, err)
 	}
 }
 
@@ -68,7 +67,7 @@ func TestDraftCanOnlyBeFinalizedInItsOriginalProjectAndWorkspace(t *testing.T) {
 	body := `{"model":"seedance_2_5","params":{"draft_job_id":"` + id + `","duration":30,"resolution":"1080p"}}`
 	s.postJSON("other-key", "cross-owner", body, 404)
 	s.postJSON("owner-key", "premature", body, 409)
-	err = s.g.store.Update(ctx, "owner", id, JobState{Status: "completed", ResultURL: "https://media.example/sample.mp4", VideoOutput: &videoOutput{Seconds: 6.25, Width: 854, Height: 480, FPS: 24}})
+	err = s.g.store.Update(ctx, "owner", id, JobState{Status: "completed", ResultURL: "https://media.example/sample.mp4", VideoOutput: &videoOutput{Seconds: 6.25, Width: 854, Height: 480}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +92,7 @@ func TestDraftCanOnlyBeFinalizedInItsOriginalProjectAndWorkspace(t *testing.T) {
 		t.Fatal("finalization replay created another job")
 	}
 	job, err := s.g.store.Get(ctx, "owner", strings.TrimPrefix(child.header.Get("Location"), "/v1/videos/"))
-	if err != nil || job.AccountID != parent.AccountID || job.WorkspaceID != parent.WorkspaceID || job.Seconds != "6.25" || job.Size != "1920x1080" || job.PromptTokens == nil || *job.PromptTokens != 1 {
+	if err != nil || job.AccountID != parent.AccountID || job.WorkspaceID != parent.WorkspaceID || job.Seconds != "6.25" || job.Size != "1920x1080" || job.PromptTokens == nil || *job.PromptTokens != 0 {
 		t.Fatal(job, err)
 	}
 	engine := s.engines[parent.AccountID]
@@ -122,7 +121,7 @@ func TestMeasuredOutputReplacesAutomaticSettings(t *testing.T) {
 		Size, Seconds string
 		Usage         map[string]int64
 	}
-	if err := json.Unmarshal(res.body, &public); err != nil || public.Size != "640x360" || public.Seconds != "5.5" || public.Usage["completion_tokens"] != 37125 || public.Usage["total_tokens"] != 37126 {
+	if err := json.Unmarshal(res.body, &public); err != nil || public.Size != "640x360" || public.Seconds != "5.5" || len(public.Usage) != 1 || public.Usage["prompt_tokens"] != 1 {
 		t.Fatalf("actual output ignored: %s, %v", res.body, err)
 	}
 }

@@ -96,7 +96,7 @@ func (m *mcpEngine) uploadImage(ctx context.Context, data []byte) (string, error
 }
 
 func (m *mcpEngine) uploadMedia(ctx context.Context, data []byte) (string, error) {
-	info, err := mediaMetadata(data)
+	info, err := mediaTypeOf(data)
 	if err != nil {
 		return "", toolFailure(400, err.Error(), false)
 	}

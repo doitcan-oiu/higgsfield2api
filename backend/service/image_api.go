@@ -250,7 +250,7 @@ func validateImageReferences(r *http.Request, reference []byte, medias []VideoMe
 		}
 	}
 	for _, ref := range medias {
-		info, err := mediaMetadata(ref.Data)
+		info, err := mediaTypeOf(ref.Data)
 		if err != nil {
 			return err
 		}

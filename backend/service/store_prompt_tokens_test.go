@@ -60,10 +60,11 @@ func TestPromptTokensMigrationAndImageIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if _, _, err := store.Reserve(ctx, Job{ID: "legacy", OwnerID: "studio", Model: "seedance_2_0"}, "legacy", "digest", []string{"a"}, 10, 10); err != nil {
+	mixed := int64(698) // One text token plus 697 image tokens from the old estimator.
+	if _, _, err := store.Reserve(ctx, Job{ID: "legacy", OwnerID: "studio", Model: "seedance_2_0", PromptTokens: &mixed}, "legacy", "digest", []string{"a"}, 10, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.Exec("ALTER TABLE jobs DROP COLUMN prompt_tokens"); err != nil {
+	if _, err := store.db.Exec("ALTER TABLE jobs RENAME COLUMN text_prompt_tokens TO prompt_tokens"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -77,17 +78,23 @@ func TestPromptTokensMigrationAndImageIsolation(t *testing.T) {
 	if err != nil || legacy.PromptTokens != nil || legacy.Model != "seedance_2_0" {
 		t.Fatalf("migration changed legacy job: %+v error=%v", legacy, err)
 	}
+	var preserved int64
+	if err := store.db.QueryRow("SELECT prompt_tokens FROM jobs WHERE id='legacy'").Scan(&preserved); err != nil || preserved != mixed {
+		t.Fatalf("legacy mixed count after migration: %d, %v", preserved, err)
+	}
 	count := int64(25)
 	replay, fresh, err := store.Reserve(ctx, Job{ID: "ignored", OwnerID: "studio", PromptTokens: &count}, "legacy", "digest", nil, 10, 10)
 	if err != nil || fresh || replay.PromptTokens != nil {
 		t.Fatalf("replay invented legacy count: %+v fresh=%v error=%v", replay, fresh, err)
 	}
+	zero := int64(0)
 	for _, tc := range []struct {
 		id, kind string
 		input    *int64
 		want     *int64
 	}{
 		{"video", "video", &count, &count},
+		{"empty-prompt", "video", &zero, &zero},
 		{"image", "image", &count, nil},
 		{"unknown", "video", nil, nil},
 	} {

@@ -129,22 +129,20 @@ curl --fail-with-body -sS "$base/v1/videos" \
 
 ### 视频任务的 token 用量
 
-`GET /v1/videos/{id}` 在任务完成时返回网关本地计算的用量。例如提示词为 `hello`，附一张 1280×960 参考图，生成 5 秒 1280×720 视频时，响应包含以下字段。
+`GET /v1/videos/{id}` 在任务完成时返回本次请求的文本提示词 token 数。网关使用开源 tiktoken-go 的 `cl100k_base` 在本地分词，主提示词和分镜中的提示词分别计数后相加。[tiktoken-go](https://github.com/tiktoken-go/tokenizer)
+
+例如提示词为 `hello` 时，无论是否上传参考图或参考视频，用量都是 1。
 
 ```json
 {
-  "usage_source": "estimated",
+  "usage_source": "local_tokenizer",
   "usage": {
-    "prompt_tokens": 698,
-    "completion_tokens": 108000,
-    "total_tokens": 108698
+    "prompt_tokens": 1
   }
 }
 ```
 
-- `prompt_tokens` 包含文本和参考图。网关用开源 [tiktoken-go](https://github.com/tiktoken-go/tokenizer) 的 `cl100k_base` 编码对原始提示词离线分词。每张参考图分别采用豆包 Seed 2.0 图片理解的像素估算法，网关取 `min(ceil(图片宽 × 图片高 / 1764), 1280)`。示例中，文本占 1 个 token，图片占 697 个。[方舟图片理解文档](https://docs.volcengine.com/docs/ark/image-understanding?lang=zh)
-- `completion_tokens` 按 `(所有输入视频总秒数 + 输出视频秒数) × 输出宽 × 输出高 × FPS / 1024` 估算，再四舍五入。优先使用任务结果中的时长、宽高、帧率，缺失时使用可确定的请求参数或模型预设，默认帧率为 24。音频参考文件不计入视频秒数。Seedance 含视频输入时还可能有官方最低计费用量，其他模型也可能采用不同的计费规则。[方舟估算公式](https://console.volcengine.com/ark/region:cn-beijing/docs/model-pricing) · [输出尺寸表](https://console.volcengine.com/ark/region:cn-beijing/docs/create-video-generation-task-api)
-- `total_tokens` 为输入与输出之和。输入视频时长、自适应输出尺寸或时长无法确定时，仅返回已知部分。没有保存输入计数的历史任务可返回输出估值。以上为网关统计，实际结算以服务商账单为准。
+纯素材请求或仅用草稿 ID 生成正式视频时，提示词计数为 0。升级前保存的任务缺少单独的文本计数，查询时会省略 `usage`。
 
 ### 生成图片
 

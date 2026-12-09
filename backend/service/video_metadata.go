@@ -16,7 +16,6 @@ type videoOutput struct {
 	Seconds float64 `json:"seconds,omitempty"`
 	Width   int     `json:"width,omitempty"`
 	Height  int     `json:"height,omitempty"`
-	FPS     float64 `json:"fps,omitempty"`
 }
 
 func readVideoOutput(result toolObject) *videoOutput {
@@ -26,26 +25,23 @@ func readVideoOutput(result toolObject) *videoOutput {
 		}
 		return 0
 	}
-	v := videoOutput{Seconds: number("durationSec", "duration_sec"), FPS: number("fps", "frame_rate")}
+	v := videoOutput{Seconds: number("durationSec", "duration_sec")}
 	w, h := number("width"), number("height")
 	if w == math.Trunc(w) && h == math.Trunc(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384 {
 		v.Width, v.Height = int(w), int(h)
 	}
-	if seconds, size, fps := v.values(); seconds == "" && size == "" && fps == 0 {
+	if seconds, size := v.values(); seconds == "" && size == "" {
 		return nil
 	}
 	return &v
 }
 
-func (v videoOutput) values() (seconds, size string, fps float64) {
+func (v videoOutput) values() (seconds, size string) {
 	if v.Seconds > 0 && v.Seconds <= 86400 {
 		seconds = strconv.FormatFloat(v.Seconds, 'f', -1, 64)
 	}
 	if v.Width > 0 && v.Width <= 16384 && v.Height > 0 && v.Height <= 16384 {
 		size = strconv.Itoa(v.Width) + "x" + strconv.Itoa(v.Height)
-	}
-	if v.FPS > 0 && v.FPS <= 240 {
-		fps = v.FPS
 	}
 	return
 }
@@ -61,7 +57,7 @@ func (g *gateway) fillVideoOutput(ctx context.Context, j Job, state *JobState) {
 	if state.VideoOutput != nil {
 		v = *state.VideoOutput
 	}
-	seconds, size, _ := v.values()
+	seconds, size := v.values()
 	requested, _ := strconv.ParseFloat(j.Seconds, 64)
 	if (seconds != "" || requested > 0) && (size != "" || strings.Contains(j.Size, "x")) {
 		return
@@ -91,13 +87,12 @@ func (g *gateway) fillVideoOutput(ctx context.Context, j Job, state *JobState) {
 	if seconds == "" {
 		v.Seconds = info.Duration
 	}
-	if seconds, size, fps := v.values(); seconds != "" || size != "" || fps != 0 {
+	if seconds, size := v.values(); seconds != "" || size != "" {
 		state.VideoOutput = &v
 	}
 }
 
-// Output dimensions of the Seedance presets. Other models may specify exact
-// pixels via size; unknown or adaptive output shapes don't produce token totals.
+// Output dimensions of the Seedance presets for the task's public size field.
 var seedanceSizes = map[string]map[string]string{
 	"480p":  {"16:9": "854x480", "9:16": "480x854", "4:3": "752x560", "3:4": "560x752", "1:1": "640x640", "21:9": "992x432"},
 	"720p":  {"16:9": "1280x720", "9:16": "720x1280", "4:3": "1112x834", "3:4": "834x1112", "1:1": "960x960", "21:9": "1470x630"},
@@ -151,46 +146,11 @@ func describeVideo(p input, draft *Job) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	im, err := referenceImageTokens(p.Reference)
-	if err != nil {
-		return j, err
-	}
 	nativeText, err := nativePromptTokens(p.Params, "")
 	if err != nil {
 		return j, err
 	}
-	prompt := text + nativeText + im
-	var firstVideoMS int64
-	var haveClip bool
-	var firstClipRatio string
-	for _, m := range p.Medias {
-		info, err := mediaMetadata(m.Data)
-		if err != nil {
-			return j, err
-		}
-		switch info.Kind {
-		case "image":
-			n, err := referenceImageTokens(m.Data)
-			if err != nil {
-				return j, err
-			}
-			prompt += n
-		case "video":
-			ms := int64(-1)
-			if info.Duration > 0 && info.Duration <= 86400 {
-				ms = int64(math.Round(info.Duration * 1000))
-			}
-			if !haveClip {
-				firstVideoMS, haveClip = ms, true
-				firstClipRatio = clipRatio(info.Width, info.Height)
-			}
-			if ms < 0 || j.InputVideoMS < 0 {
-				j.InputVideoMS = -1
-			} else {
-				j.InputVideoMS += ms
-			}
-		}
-	}
+	prompt := text + nativeText
 	j.PromptTokens = &prompt
 	res, ratio := presetForSize(p.Size)
 	// Seedance 2.5's MCP schema defaults to 5 seconds at 720p. Public
@@ -210,27 +170,35 @@ func describeVideo(p input, draft *Job) (Job, error) {
 	if s, ok := nativeNumber(p.Params["duration"]); ok {
 		j.Seconds = strconv.FormatFloat(s, 'f', -1, 64)
 	}
-	if fps, ok := nativeNumber(p.Params["fps"]); ok {
-		j.VideoFPS = fps
-	}
 	if j.IsDraft && p.Model == "seedance_2_5" {
 		res = "480p"
 	}
 	mode, _ := p.Params["mode"].(string)
 	if p.Model == "seedance_2_5" && (mode == "video_edit" || mode == "video_extension") {
-		ratio = firstClipRatio
-		if ratio == "" {
-			ratio = "auto"
-		}
+		ratio = "auto"
 		if mode == "video_edit" {
 			j.Seconds = ""
-			if firstVideoMS > 0 {
-				j.Seconds = strconv.FormatFloat(float64(firstVideoMS)/1000, 'f', -1, 64)
+		}
+		// An edit follows the first clip's duration and both modes inherit its aspect ratio.
+		for _, m := range p.Medias {
+			info, err := mediaMetadata(m.Data)
+			if err != nil {
+				return j, err
 			}
+			if info.Kind != "video" {
+				continue
+			}
+			if r := clipRatio(info.Width, info.Height); r != "" {
+				ratio = r
+			}
+			if mode == "video_edit" && info.Duration > 0 && info.Duration <= 86400 {
+				j.Seconds = strconv.FormatFloat(math.Round(info.Duration*1000)/1000, 'f', -1, 64)
+			}
+			break
 		}
 	}
 	if draft != nil {
-		j.Seconds, j.InputVideoMS, j.PromptTokens = draft.Seconds, draft.InputVideoMS, draft.PromptTokens
+		j.Seconds = draft.Seconds
 		_, ratio = presetForSize(draft.Size)
 	}
 	if ratio == "auto" || ratio == "adaptive" {

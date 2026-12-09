@@ -1,13 +1,42 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"mime"
 	"net/http"
 	"strings"
 )
+
+// Run after retired-model idempotency lookup and before reserving a new job.
+func (p *input) validateVideoRequest() error {
+	if err := p.validate(); err != nil {
+		return err
+	}
+	checkImage := func(data []byte) error {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			return errors.New("invalid reference image header")
+		}
+		return nil
+	}
+	if len(p.Reference) > 0 {
+		if err := checkImage(p.Reference); err != nil {
+			return err
+		}
+	}
+	for _, media := range p.Medias {
+		if strings.HasPrefix(http.DetectContentType(media.Data), "image/") {
+			if err := checkImage(media.Data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 func readInput(w http.ResponseWriter, r *http.Request) (input, error) {
 	var p input

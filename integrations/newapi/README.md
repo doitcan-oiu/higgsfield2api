@@ -30,7 +30,7 @@ curl -fsS "$base/v1/models" -H "Authorization: Bearer $key" \
 
 New API 在创建任务时预扣，完成时结算，失败状态进入 New API 的退款流程。状态轮询和内容下载读取已创建的任务。要核对计费，在模型定价页用上表的 5 秒和 10 秒预览，再查看实际测试任务的消费日志、分组倍率、结算金额和任务 ID。
 
-插件 1.1.0 在视频查询响应中透传网关算出的 `usage.prompt_tokens`、`usage.completion_tokens`、`usage.total_tokens` 和 `usage_source: "estimated"`。历史任务缺少原始提示词、或媒体缺少时长和尺寸时，响应仅返回可计算的部分。Token 供调用者查看，渠道按任务数或秒数结算。需要同时升级网关和插件。
+升级网关并安装 1.1.1 版插件后，视频查询响应的 `usage.prompt_tokens` 只统计提示词文本。`usage_source: "local_tokenizer"` 表示计数来自网关的本地分词器。空提示词返回 0。缺少纯文本计数的历史任务省略用量。Token 供调用者查看，渠道按任务数或秒数结算。
 
 ## 调用
 

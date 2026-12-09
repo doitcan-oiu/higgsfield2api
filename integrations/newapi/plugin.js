@@ -2,7 +2,7 @@ export const meta = {
   apiVersion: 1,
   key: "higgsfield2api",
   name: "Higgsfield2API",
-  version: "1.1.0",
+  version: "1.1.1",
   author: { name: "higgsfield2api" },
   description: { en: "Generate videos on a self-hosted Higgsfield gateway", zh: "通过自建 Higgsfield 网关生成视频" },
   // Rebuild this declaration from the gateway catalog when installing the plugin.
@@ -94,23 +94,11 @@ export const protocols = {
       for (const field of ["seconds", "size", "error", "draft_id", "mime_type"]) {
         if (data[field] !== undefined) video[field] = data[field];
       }
-      const usage = data.usage;
-      const validTokens = value => Number.isSafeInteger(value) && value >= 0;
-      if (usage && validTokens(usage.completion_tokens)) {
-        video.usage = { completion_tokens: usage.completion_tokens };
-        // Older tasks may have no saved prompt; do not turn unknown input into zero.
-        if (validTokens(usage.prompt_tokens) && validTokens(usage.total_tokens)
-            && usage.total_tokens === usage.prompt_tokens + usage.completion_tokens) {
-          video.usage.prompt_tokens = usage.prompt_tokens;
-          video.usage.total_tokens = usage.total_tokens;
-        }
-        if (data.usage_source === "estimated") {
-          video.usage_source = data.usage_source;
-        }
-      }
-      if (usage && validTokens(usage.prompt_tokens) && usage.completion_tokens === undefined) {
-        video.usage = { prompt_tokens: usage.prompt_tokens };
-        if (data.usage_source === "estimated") video.usage_source = "estimated";
+      // Cached results from older gateways could include images in prompt_tokens.
+      const tokens = data.usage?.prompt_tokens;
+      if (data.usage_source === "local_tokenizer" && Number.isSafeInteger(tokens) && tokens >= 0) {
+        video.usage = { prompt_tokens: tokens };
+        video.usage_source = data.usage_source;
       }
       // Response token usage is informational; settlement keeps requests/seconds.
       // New API supplies its public ID, model, status and timestamps.

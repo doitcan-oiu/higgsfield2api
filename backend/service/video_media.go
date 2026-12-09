@@ -56,14 +56,15 @@ func validateVideoMedias(medias []VideoMedia) error {
 		if total > maxMediaTotal {
 			return errors.New("combined reference media exceeds 64 MiB")
 		}
-		if _, err := mediaMetadata(media.Data); err != nil {
+		if _, err := mediaTypeOf(media.Data); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func mediaMetadata(data []byte) (mediaInfo, error) {
+// Upload and validation need only the type, which is available from the header.
+func mediaTypeOf(data []byte) (mediaInfo, error) {
 	if len(data) == 0 || len(data) > maxMediaFile {
 		return mediaInfo{}, errors.New("each reference media must be nonempty and at most 40 MiB")
 	}
@@ -82,10 +83,9 @@ func mediaMetadata(data []byte) (mediaInfo, error) {
 	case "audio/ogg", "application/ogg":
 		return mediaInfo{Kind: "audio", MIME: "audio/ogg", Suffix: ".ogg"}, nil
 	case "audio/wave", "audio/wav", "audio/x-wav":
-		return mediaInfo{Kind: "audio", MIME: "audio/wav", Suffix: ".wav", Duration: wavDuration(data)}, nil
+		return mediaInfo{Kind: "audio", MIME: "audio/wav", Suffix: ".wav"}, nil
 	case "video/webm":
-		duration, width, height := webmMetadata(data)
-		return mediaInfo{Kind: "video", MIME: mime, Suffix: ".webm", Duration: duration, Width: width, Height: height}, nil
+		return mediaInfo{Kind: "video", MIME: mime, Suffix: ".webm"}, nil
 	}
 	if len(data) >= 8 && (string(data[4:8]) == "ftyp" || string(data[4:8]) == "moov" || string(data[4:8]) == "wide") {
 		info := mediaInfo{Kind: "video", MIME: "video/mp4", Suffix: ".mp4"}
@@ -97,7 +97,6 @@ func mediaMetadata(data []byte) (mediaInfo, error) {
 				info.Kind, info.MIME, info.Suffix = "audio", "audio/mp4", ".m4a"
 			}
 		}
-		info.Duration, info.Width, info.Height = mp4Metadata(data)
 		return info, nil
 	}
 	if bytes.HasPrefix(data, []byte("fLaC")) {
@@ -108,6 +107,22 @@ func mediaMetadata(data []byte) (mediaInfo, error) {
 		return mediaInfo{Kind: "audio", MIME: "audio/mpeg", Suffix: ".mp3"}, nil
 	}
 	return mediaInfo{}, errors.New("unsupported reference media; use an image, MP4/MOV/WebM video, or MP3/WAV/M4A/OGG/FLAC audio")
+}
+
+func mediaMetadata(data []byte) (mediaInfo, error) {
+	info, err := mediaTypeOf(data)
+	if err != nil {
+		return mediaInfo{}, err
+	}
+	switch info.MIME {
+	case "video/webm":
+		info.Duration, info.Width, info.Height = webmMetadata(data)
+	case "video/mp4", "video/quicktime", "audio/mp4":
+		info.Duration, info.Width, info.Height = mp4Metadata(data)
+	case "audio/wav":
+		info.Duration = wavDuration(data)
+	}
+	return info, nil
 }
 
 // WebM is an EBML container. Only visit metadata masters, never clusters or

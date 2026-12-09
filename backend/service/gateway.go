@@ -168,7 +168,7 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 			return
 		}
 	}
-	if err := payload.validate(); err != nil {
+	if err := payload.validateVideoRequest(); err != nil {
 		apiError(w, 400, "invalid_request", err.Error())
 		return
 	}

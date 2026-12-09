@@ -239,23 +239,18 @@ func TestVideoAPIWorkersPersistenceAndDownload(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.g.poll(ctx) }()
 	defer func() { cancel(); <-done }()
-	for _, tc := range []struct {
-		path          string
-		input, output int64
-	}{{firstPath, 1, 172800}, {secondPath, 698, 86400}} {
+	// Both requests used "hello". The second also uploaded an image.
+	for _, path := range []string{firstPath, secondPath} {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			result := s.request("GET", tc.path, "owner-key", nil, nil, 200)
+			result := s.request("GET", path, "owner-key", nil, nil, 200)
 			if bytes.Contains(result.body, []byte(`"status":"completed"`)) {
 				var video struct {
 					Usage       map[string]int64
 					UsageSource string `json:"usage_source"`
 				}
-				if err := json.Unmarshal(result.body, &video); err != nil || video.UsageSource != "estimated" || video.Usage["completion_tokens"] != tc.output || video.Usage["total_tokens"] != tc.input+tc.output {
+				if err := json.Unmarshal(result.body, &video); err != nil || video.UsageSource != "local_tokenizer" || len(video.Usage) != 1 || video.Usage["prompt_tokens"] != 1 {
 					t.Fatalf("unexpected completed video usage: %s", result.body)
-				}
-				if prompt := video.Usage["prompt_tokens"]; prompt != tc.input {
-					t.Fatalf("unexpected input usage: %s", result.body)
 				}
 				break
 			}

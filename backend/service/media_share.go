@@ -174,9 +174,9 @@ func (g *gateway) writeVideo(w http.ResponseWriter, r *http.Request, j Job) {
 			result["status"] = "in_progress"
 			result["progress"] = 99
 			delete(result, "completed_at")
-		} else if usage := videoUsage(j); usage != nil {
-			result["usage"] = usage
-			result["usage_source"] = "estimated"
+		} else if j.PromptTokens != nil {
+			result["usage"] = map[string]int64{"prompt_tokens": *j.PromptTokens}
+			result["usage_source"] = "local_tokenizer"
 		}
 		if j.IsDraft && result["status"] == "completed" {
 			result["draft_id"] = j.ID

@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -124,7 +126,12 @@ func nativeTestMP4(brand string, seconds uint32) []byte {
 
 func TestNativeMediaMetadataAndFormOrder(t *testing.T) {
 	for _, brand := range []string{"isom", "qt  ", "M4A "} {
-		info, err := mediaMetadata(nativeTestMP4(brand, 7))
+		data := nativeTestMP4(brand, 7)
+		uploadInfo, err := mediaTypeOf(data)
+		if err != nil || uploadInfo.Duration != 0 || uploadInfo.Width != 0 || uploadInfo.Height != 0 {
+			t.Fatalf("upload type detection read container metadata: %+v %v", uploadInfo, err)
+		}
+		info, err := mediaMetadata(data)
 		if err != nil || info.Duration != 7 || info.Width != 1280 || info.Height != 720 {
 			t.Fatalf("metadata %s: %+v %v", brand, info, err)
 		}
@@ -132,7 +139,11 @@ func TestNativeMediaMetadataAndFormOrder(t *testing.T) {
 			t.Fatal(info)
 		}
 	}
-	png := []byte("\x89PNG\r\n\x1a\nimage")
+	var frame bytes.Buffer
+	if err := png.Encode(&frame, image.NewGray(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	png := frame.Bytes()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	_ = form.WriteField("model", "new_video")
@@ -152,7 +163,7 @@ func TestNativeMediaMetadataAndFormOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = p.validate(); err != nil {
+	if err = p.validateVideoRequest(); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Medias) != 4 || !bytes.Equal(p.Reference, png) {
@@ -167,6 +178,18 @@ func TestNativeMediaMetadataAndFormOrder(t *testing.T) {
 	p, err = readNativeVideoFixture(t, `{"model":"new_video","medias":[{"role":"end_image","data":"`+encoded+`"},{"role":"end_image","data":"`+encoded+`"}]}`)
 	if err != nil || len(p.Medias) != 2 {
 		t.Fatal("deduplicated repeated references", p, err)
+	}
+}
+
+func TestVideoRequestRejectsInvalidImageHeaders(t *testing.T) {
+	badPNG := []byte("\x89PNG\r\n\x1a\n")
+	for _, p := range []input{
+		{Model: "new_video", Reference: badPNG},
+		{Model: "new_video", Medias: []VideoMedia{{Role: "end_image", Data: badPNG}}},
+	} {
+		if err := p.validateVideoRequest(); err == nil {
+			t.Fatal("accepted a truncated reference image")
+		}
 	}
 }
 
