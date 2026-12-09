@@ -1,0 +1,70 @@
+x-healthcheck: &healthcheck
+  test: ["CMD", "h2api", "health"]
+  interval: 15s
+  timeout: 4s
+  retries: 3
+  start_period: 2s
+
+services:
+  gateway:
+    build:
+      context: .
+      target: gateway
+    command: ["serve"]
+    init: true
+    stop_grace_period: 140s
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8766:8766"
+    environment:
+      LISTEN_ADDR: ":8080"
+      CONFIG_PATH: /app/config.json
+      ADMIN_ASSETS: /app/console
+      ADMIN_CALLBACK_ADDR: ":8766"
+      H2_ADMIN_KEY: ${H2_ADMIN_KEY:?Run scripts/init-env.sh first}
+      DB_PATH: /data/jobs.db
+      H2_API_KEY_POOL: ${H2_API_KEY_POOL:?Run scripts/init-env.sh first}
+      H2_POOL_URL: http://worker-pool:8081
+      H2_POOL_TOKEN: ${H2_POOL_TOKEN:?Run scripts/init-env.sh first}
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - gateway-data:/data
+    depends_on:
+      worker-pool:
+        condition: service_healthy
+    networks: [clients, account-pool]
+    healthcheck: *healthcheck
+
+  worker-pool:
+    build:
+      context: .
+      target: worker
+    command: ["pool-worker"]
+    init: true
+    stop_grace_period: 140s
+    restart: unless-stopped
+    healthcheck: *healthcheck
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    environment:
+      WORKER_POOL_TOKEN: ${H2_POOL_TOKEN:?Run scripts/init-env.sh first}
+      POOL_DATA_DIR: /var/lib/h2pool
+      POOL_MAX_ACCOUNTS: ${H2_POOL_MAX_ACCOUNTS:-256}
+      POOL_MAX_LIVE: ${H2_POOL_MAX_LIVE:-16}
+      H2_MCP_CLIENT_ID: ${H2_MCP_CLIENT_ID:-}
+      H2_MCP_CLIENT_SECRET: ${H2_MCP_CLIENT_SECRET:-}
+      LISTEN_ADDR: ":8081"
+    volumes: [pool-accounts:/var/lib/h2pool]
+    networks: [account-pool]
+
+networks:
+  clients: {}
+  account-pool: {}
+
+volumes:
+  gateway-data: {}
+  pool-accounts: {}

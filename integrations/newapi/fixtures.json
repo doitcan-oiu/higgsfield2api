@@ -1,0 +1,92 @@
+{
+  "cases": [
+    {
+      "name":"default omitted video model to Seedance 2.5",
+      "hook":"protocols","path":["openai_video","decodeRequest"],
+      "args":[{"body":{"kind":"json","value":{"prompt":"park"}}}],
+      "expected":{"kind":"submit","model":"seedance_2_5","action":"text_to_video","requestBody":{"model":"seedance_2_5","prompt":"park"}}
+    },
+    {
+      "name":"decode numeric JSON duration",
+      "hook":"protocols","path":["openai_video","decodeRequest"],
+      "args":[{"model":"seedance_2_5","body":{"kind":"json","value":{"model":"seedance_2_5","prompt":"park","seconds":5}}}],
+      "expected":{"kind":"submit","model":"seedance_2_5","action":"text_to_video","requestBody":{"model":"seedance_2_5","prompt":"park","seconds":"5"}}
+    },
+    {
+      "name":"decode multipart reference",
+      "hook":"protocols","path":["openai_video","decodeRequest"],
+      "args":[{"model":"seedance_2_5","body":{"kind":"multipart","fields":{"prompt":["park"],"seconds":["8"]},"files":[{"field":"input_reference","ref":"request_file:input_reference","filename":"tree.png"}]}}],
+      "expected":{"kind":"submit","model":"seedance_2_5","action":"image_to_video","requestBody":{"model":"seedance_2_5","prompt":"park","seconds":"8"}}
+    },
+    {
+      "name":"reject ambiguous duration",
+      "hook":"protocols","path":["openai_video","decodeRequest"],
+      "args":[{"model":"seedance_2_5","body":{"kind":"multipart","fields":{"prompt":["test"],"seconds":["5","6"]}}}],
+      "expectedError":"duplicate field: seconds"
+    },
+    {
+      "name":"submit to configured gateway",
+      "hook":"buildSubmitRequest",
+      "args":[{"baseUrl":"https://gateway.example/","apiKey":"test","publicTaskId":"task1","upstreamModel":"seedance_2_5","requestBody":{"model":"internal-alias","prompt":"park","seconds":"5"}}],
+      "expected":{"method":"POST","url":"https://gateway.example/v1/videos","headers":{"Authorization":"Bearer test","Idempotency-Key":"newapi-task1","Content-Type":"application/json"},"body":{"model":"seedance_2_5","prompt":"park","seconds":"5"}}
+    },
+    {
+      "name":"pass reference file as opaque reference",
+      "hook":"buildSubmitRequest",
+      "args":[{"baseUrl":"https://gateway.example","apiKey":"test","model":"seedance_2_5","requestBody":{"prompt":"park","seconds":"5"},"files":[{"field":"input_reference","ref":"request_file:input_reference","filename":"tree.png"}]}],
+      "expected":{"method":"POST","url":"https://gateway.example/v1/videos","headers":{"Authorization":"Bearer test"},"bodyType":"multipart","parts":[{"name":"prompt","value":"park"},{"name":"seconds","value":"5"},{"name":"model","value":"seedance_2_5"},{"name":"input_reference","fileRef":"request_file:input_reference","filename":"tree.png"}]}
+    },
+    {
+      "name":"keep upstream id for authenticated polling",
+      "hook":"parseSubmitResponse","args":[{},{"body":{"id":"video_123","status":"queued"}}],
+      "expected":{"taskId":"video_123","taskData":{"id":"video_123","status":"queued"}}
+    },
+    {
+      "name":"poll upstream task",
+      "hook":"buildQueryRequest","args":[{"taskId":"video_123","baseUrl":"https://gateway.example","apiKey":"test"}],
+      "expected":{"url":"https://gateway.example/v1/videos/video_123","method":"GET","headers":{"Authorization":"Bearer test"}}
+    },
+    {
+      "name":"in progress","hook":"parseTaskResult","args":[{},{"status":"in_progress","progress":50}],
+      "expected":{"status":"IN_PROGRESS","progress":"50%"}
+    },
+    {
+      "name":"completed","hook":"parseTaskResult","args":[{},{"status":"completed"}],"expected":{"status":"SUCCESS"}
+    },
+    {
+      "name":"failure for host refund","hook":"parseTaskResult","args":[{},{"status":"failed","error":{"message":"generation failed"}}],
+      "expected":{"status":"FAILURE","reason":"generation failed"}
+    },
+    {
+      "name":"reserve one call and requested seconds","hook":"extractUsage","args":[{"requestBody":{"seconds":"5"}}],
+      "expected":{"requests":1,"seconds":5}
+    },
+    {
+      "name":"settle reported seconds","hook":"extractUsageOnComplete","args":[{},{},{"seconds":"8"}],
+      "expected":{"requests":1,"seconds":8}
+    },
+    {
+      "name":"reserve default duration of mapped model","hook":"extractUsage","args":[{"model":"private-alias","upstreamModel":"kling3_0_turbo","requestBody":{}}],
+      "expected":{"requests":1,"seconds":5}
+    },
+    {
+      "name":"public video fields","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"id":"sensitive-upstream-id","size":"1280x720","seconds":"5","internal":"private"}}],
+      "expected":{"size":"1280x720","seconds":"5"}
+    },
+    {
+      "name":"expose MP4 artifact","hook":"listArtifacts","args":[{"status":"SUCCESS"}],
+      "expected":[{"key":"video","type":"video","mimeType":"video/mp4"}]
+    },
+    {
+      "name":"authenticated MP4 content","hook":"buildContentRequest",
+      "args":[{"artifactKey":"video","baseUrl":"https://gateway.example","upstreamTaskId":"video_123","clientRequest":{"method":"GET"},"apiKey":"test"}],
+      "expected":{"method":"GET","url":"https://gateway.example/v1/videos/video_123/content","headers":{"Authorization":"Bearer test"}}
+    },
+    {
+      "name":"authenticated MP4 headers","hook":"buildContentRequest",
+      "args":[{"artifactKey":"video","baseUrl":"https://gateway.example","upstreamTaskId":"video_123","clientRequest":{"method":"HEAD"},"apiKey":"test"}],
+      "expected":{"method":"HEAD","url":"https://gateway.example/v1/videos/video_123/content","headers":{"Authorization":"Bearer test"}}
+    }
+  ]
+}

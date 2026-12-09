@@ -1,0 +1,65 @@
+# 用 New API 接入 Higgsfield 视频网关
+
+部署顺序是业务客户端 → New API → Go 网关 → 官方 Higgsfield MCP 工作区。团队成员使用自己的 New API 令牌。New API 渠道使用网关的轮询池密钥。通过网关管理台添加并授权账号后，网关会在就绪账号中轮流分配新任务。New API 按成员或令牌记账，Higgsfield 根据执行工作区和实际获准的 MCP 试用或积分结算。
+
+## 安装任务插件
+
+1. 在支持任务插件 API v1、`openai_video` 和任务用量定价的 New API 实例，以管理员身份打开「任务插件」，上传本目录的 [plugin.js](plugin.js) 并启用。
+2. 新建「任务插件」渠道（类型 61），选择 `higgsfield2api`。Base URL 填从 **New API 服务进程** 能访问的 Go 网关地址，地址止于端口，例如同一 Docker 网络中网关服务名为 `gateway` 时填 `http://gateway:8080`。插件会追加 `/v1/videos`。默认部署的渠道密钥填网关 `.env` 中 `H2_API_KEY_POOL` 的值。
+3. 在渠道勾选实际要用的模型，并把渠道和使用者令牌分配到同一 New API 分组。要分别绑定两套上游账号，可在 Go 网关建两个项目，分别在对应 New API 渠道中填各自的项目密钥，用分组决定哪些成员能用哪个渠道。
+   若要固定扣费项目，为该分组配置唯一的上游项目。New API 的渠道重试可能把被拒绝的新请求发往同组其他渠道。
+4. 在「模型定价」中打开相应模型及任务插件，保存本团队的价格。上传插件本身不会替实例设置价格。
+
+| 模型 ID | 支持的时长（秒） | 省略 `seconds` 时 |
+| --- | --- | --- |
+| `seedance_2_0` | 4–15 | 4 |
+| `seedance_2_5` | 4–30 | 4 |
+| `kling3_0_turbo` | 5、10 | 5 |
+
+当前默认视频模型为 `seedance_2_5`。Higgsfield 已停用 `seedance1_5`，既有渠道升级插件后，可在渠道中显式选择新的模型并核对定价。已有任务仍可通过原任务 ID 查询。
+
+## 内部计费
+
+插件上报 `requests`（每个视频任务为 1）和 `seconds`（提交时使用请求时长，完成时使用网关结果的时长）。对每个模型选择一种表达式。以下美元单价仅供测试，请替换为内部价格。
+
+| 计费方式 | New API 任务用量表达式 | 示例结果（分组倍率为 1） |
+| --- | --- | --- |
+| 按成功任务收费 | `tier("standard", u("requests") * 0.10)` | 5 秒、10 秒均为 $0.10 |
+| 按视频秒数收费 | `tier("standard", u("seconds") * 0.02)` | 5 秒 $0.10，10 秒 $0.20 |
+
+New API 在创建任务时预扣，完成时结算，失败状态进入 New API 的退款流程。状态轮询和内容下载读取已创建的任务。要核对计费，在模型定价页用上表的 5 秒和 10 秒预览，再查看实际测试任务的消费日志、分组倍率、结算金额和任务 ID。
+
+## 调用
+
+将 `NEWAPI_URL` 设为 New API 站点根地址，`NEWAPI_TOKEN` 设为使用者的 New API 令牌。以下请求会提交一条实际的视频生成任务。
+
+```sh
+job=$(curl --fail-with-body -sS "$NEWAPI_URL/v1/videos" \
+  -H "Authorization: Bearer $NEWAPI_TOKEN" \
+  -F 'model=seedance_2_5' \
+  -F 'prompt=一艘小船缓慢驶过平静的湖面' \
+  -F 'seconds=5' -F 'size=1280x720')
+video_id=$(echo "$job" | jq -er '.id')
+curl --fail-with-body -sS "$NEWAPI_URL/v1/videos/$video_id" \
+  -H "Authorization: Bearer $NEWAPI_TOKEN"
+```
+
+图生视频时，在创建命令中追加一个 `-F 'input_reference=@frame.png'` 表单项。支持 PNG、JPEG 和 WebP，单张上限为 10 MiB。等查询返回 `status=completed` 后，下载 MP4。
+
+```sh
+curl --fail -sS "$NEWAPI_URL/v1/videos/$video_id/content" \
+  -H "Authorization: Bearer $NEWAPI_TOKEN" -o video.mp4
+```
+
+如需查看媒体响应头，用同一地址和令牌发 `HEAD` 请求。插件为查询和二进制下载自动附加渠道的项目密钥。成员始终使用 New API 返回的公开任务 ID。
+
+## 本地检查
+
+支持插件命令的 New API 可直接编译插件并重放 [fixtures.json](fixtures.json) 中的样例。这些样例使用虚拟数据，覆盖提交、图片引用、模型映射、扣费用量、状态和带鉴权的下载请求。
+
+```sh
+new-api plugin lint integrations/newapi/plugin.js
+new-api plugin test integrations/newapi/plugin.js --fixture integrations/newapi/fixtures.json
+```
+
+协议与价格字段以 New API 的文档为准。[任务插件 API v1](https://github.com/QuantumNous/new-api/blob/main/pluginkit/v1.md) · [任务用量与计费](https://github.com/QuantumNous/new-api-docs-v1/blob/main/content/docs/en/plugins/billing.mdx)

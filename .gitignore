@@ -1,0 +1,39 @@
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+
+# Runtime accounts, generated media, and diagnostic reports
+/data/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Reference application and one-off EXE diagnostics
+/higg插件打包-0.1.7/
+/scripts/inspect-exe-oauth.ps1
+
+# Dependencies, build outputs, and caches
+node_modules/
+dist/
+build/
+.cache/
+coverage/
+*.tsbuildinfo
+/h2api
+/higgsfield2api
+*.exe
+*.test
+coverage.out
+
+# OS and editor files
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

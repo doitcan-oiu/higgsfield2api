@@ -1,0 +1,8 @@
+{
+  "max_active_per_account": 1,
+  "max_active_total": 2,
+  "poll_seconds": 8,
+  "projects": [
+    {"id": "pool", "key_env": "H2_API_KEY_POOL"}
+  ]
+}
