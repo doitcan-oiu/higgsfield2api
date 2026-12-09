@@ -83,11 +83,11 @@ func (g *gateway) handler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]any{"accounts": rows})
 	}))
-	mux.HandleFunc("POST /v1/images/generations", auth(g.createImage))
-	mux.HandleFunc("POST /v1/images/edits", auth(g.editImage))
+	mux.HandleFunc("POST /v1/images/generations", auth(g.recordSubmission(g.createImage)))
+	mux.HandleFunc("POST /v1/images/edits", auth(g.recordSubmission(g.editImage)))
 	mux.HandleFunc("GET /v1/images/{id}/content", g.imageContent)
 	mux.HandleFunc("GET /v1/media/{id}/content", g.sharedMediaContent)
-	mux.HandleFunc("POST /v1/videos", auth(g.create))
+	mux.HandleFunc("POST /v1/videos", auth(g.recordSubmission(g.create)))
 	mux.HandleFunc("GET /v1/videos/{id}", auth(func(w http.ResponseWriter, r *http.Request, p project) {
 		j, ok := g.find(w, r, p)
 		if ok {
@@ -163,6 +163,9 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 			w.Header().Set("Location", "/v1/videos/"+stored.ID)
 			g.writeVideo(w, r, stored)
 			return
+		case errors.Is(err, errDeletedJobKey):
+			writeDeletedJobConflict(w)
+			return
 		case errors.Is(err, ErrConflict):
 			apiError(w, 409, "idempotency_conflict", "The key is already bound to another request.")
 			return
@@ -215,6 +218,9 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 		}
 		w.Header().Set("Retry-After", fmt.Sprint(retry))
 		apiError(w, 429, "capacity_exceeded", "The configured generation capacity is full.")
+		return
+	case errors.Is(err, errDeletedJobKey):
+		writeDeletedJobConflict(w)
 		return
 	case errors.Is(err, ErrConflict):
 		apiError(w, 409, "idempotency_conflict", "The key is already bound to another request.")
@@ -269,6 +275,9 @@ func generationDigest(payload any) (string, error) {
 }
 
 func (s *Store) replayRetiredVideo(ctx context.Context, owner, idem string, payload input) (Job, error) {
+	if err := checkDeletedJobKey(ctx, s.db, owner, idem); err != nil {
+		return Job{}, err
+	}
 	var previous string
 	row := s.db.QueryRowContext(ctx, "SELECT "+jobColumns+",request_digest FROM jobs WHERE owner_id=? AND idem_key=? AND kind='video' AND model=?", owner, idem, retiredVideoModel)
 	j, err := scanJob(row, &previous)

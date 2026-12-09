@@ -113,6 +113,21 @@ func openStore(path string) (*Store, error) {
 			WHERE status IN ('queued','in_progress') AND upstream_id <> '';
 		CREATE INDEX IF NOT EXISTS jobs_active_accounts ON jobs(account_id)
 			WHERE status IN ('queued','in_progress');
+		CREATE TABLE IF NOT EXISTS job_deletions (
+			job_id TEXT PRIMARY KEY NOT NULL
+		) WITHOUT ROWID;
+		CREATE TABLE IF NOT EXISTS deleted_job_keys (
+			digest BLOB PRIMARY KEY NOT NULL
+		) WITHOUT ROWID;
+		CREATE TABLE IF NOT EXISTS job_exchanges (
+			job_id TEXT PRIMARY KEY NOT NULL,
+			request_json TEXT NOT NULL,
+			response_json TEXT,
+			status_json TEXT
+		) WITHOUT ROWID;
+		CREATE TRIGGER IF NOT EXISTS jobs_delete_exchange AFTER DELETE ON jobs BEGIN
+			DELETE FROM job_exchanges WHERE job_id=OLD.id;
+		END;
 		CREATE TABLE IF NOT EXISTS rotation (
 			owner_id TEXT PRIMARY KEY NOT NULL,
 			last_account TEXT NOT NULL
@@ -194,6 +209,9 @@ func (s *Store) reserveTiered(ctx context.Context, j Job, idemKey, digest string
 		j.PromptTokens = nil
 	}
 	if idemKey != "" {
+		if err := checkDeletedJobKey(ctx, tx, j.OwnerID, idemKey); err != nil {
+			return Job{}, false, err
+		}
 		var previousDigest string
 		row := tx.QueryRowContext(ctx, `SELECT `+jobColumns+`, request_digest
 			FROM jobs WHERE owner_id = ? AND idem_key = ?`, j.OwnerID, idemKey)
@@ -228,8 +246,17 @@ func (s *Store) reserveTiered(ctx context.Context, j Job, idemKey, digest string
 	if err := advanceRotation(ctx, tx, stored, tiers); err != nil {
 		return Job{}, false, err
 	}
+	exchange := exchangeFromContext(ctx)
+	if exchange != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO job_exchanges(job_id,request_json) VALUES(?,?)", stored.ID, exchange.request); err != nil {
+			return Job{}, false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Job{}, false, err
+	}
+	if exchange != nil {
+		exchange.jobID = stored.ID
 	}
 	return stored, true, nil
 }
@@ -444,7 +471,8 @@ func nextAccount(ctx context.Context, tx *sql.Tx, owner string, tiers accountTie
 }
 
 func (s *Store) Get(ctx context.Context, owner, id string) (Job, error) {
-	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE owner_id = ? AND id = ?`, owner, id))
+	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE owner_id=? AND id=?
+		AND NOT EXISTS(SELECT 1 FROM job_deletions WHERE job_id=jobs.id)`, owner, id))
 }
 
 func (s *Store) Submitted(ctx context.Context, owner, id, upstream string) error {

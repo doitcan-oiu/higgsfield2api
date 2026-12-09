@@ -228,6 +228,7 @@ func (c *console) routes() http.Handler {
 	c.onboardingRoutes(mux)
 	c.mediaSettingsRoutes(mux)
 	c.mediaShareRoutes(mux)
+	mux.HandleFunc("DELETE /admin/api/jobs/{id}", c.deleteJob)
 	c.registerEventDeletion(mux)
 	mux.HandleFunc("GET /admin/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		f, err := parseFilter(r, "status")

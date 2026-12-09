@@ -59,7 +59,7 @@ func (g *gateway) imageResponseURL(r *http.Request, j Job, o imageOutput) (strin
 			if o.format == "native" || (o.format == "png" && a.mime == "image/png" && (j.Size == "" || j.Size == "auto")) {
 				return original, nil
 			}
-			return publicImageVariant(r.Context(), p, a.key, j.Size, o)
+			return g.publicImageVariant(r.Context(), p, a.key, j, o)
 		}
 	}
 	settings, err := g.store.mediaSettings(r.Context())
@@ -79,14 +79,18 @@ var imageVariantLocks = func() (locks [64]chan struct{}) {
 	return locks
 }()
 
-func publicImageVariant(parent context.Context, p mediaStorageProfile, original, size string, o imageOutput) (string, error) {
+func imageVariantKey(original, size string, o imageOutput) (string, byte) {
+	digest := sha256.Sum256([]byte(fmt.Sprintf("v1\n%s\n%s\n%s\n%d", original, size, o.format, o.compression)))
+	return fmt.Sprintf("image/variants/%x%s", digest, imageAssetExtension("image/"+o.format)), digest[0]
+}
+
+func (g *gateway) publicImageVariant(parent context.Context, p mediaStorageProfile, original string, j Job, o imageOutput) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	digest := sha256.Sum256([]byte(fmt.Sprintf("v1\n%s\n%s\n%s\n%d", original, size, o.format, o.compression)))
 	typ := "image/" + o.format
-	key := fmt.Sprintf("image/variants/%x%s", digest, imageAssetExtension(typ))
+	key, stripe := imageVariantKey(original, j.Size, o)
 	link := objectPublicURL(p, key)
-	lock := imageVariantLocks[int(digest[0])%len(imageVariantLocks)]
+	lock := imageVariantLocks[int(stripe)%len(imageVariantLocks)]
 	select {
 	case lock <- struct{}{}:
 		defer func() { <-lock }()
@@ -116,11 +120,14 @@ func publicImageVariant(parent context.Context, p mediaStorageProfile, original,
 	if err != nil {
 		return "", err
 	}
-	data, err = formatImage(data, size, o)
+	data, err = formatImage(data, j.Size, o)
 	if err != nil {
 		return "", err
 	}
-	if err := putS3Media(ctx, p, key, bytes.NewReader(data), typ, int64(len(data))); err != nil {
+	err = g.store.writeJobMedia(ctx, j, p, key, func(upload context.Context) error {
+		return putS3Media(upload, p, key, bytes.NewReader(data), typ, int64(len(data)))
+	})
+	if err != nil {
 		return "", err
 	}
 	return link, nil
@@ -297,6 +304,9 @@ func (g *gateway) writeImageAsset(w http.ResponseWriter, r *http.Request, j Job,
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if o.response == "b64_json" {
 		w.Header().Set("Content-Type", "application/json")
+		if exchange, ok := w.(*submissionWriter); ok {
+			exchange.imageResponse(j.CreatedAt, typ, len(b), o.format == "native")
+		}
 		// Stream the base64 payload to avoid allocating a second full-size JSON body.
 		metadata := ""
 		if o.format == "native" {

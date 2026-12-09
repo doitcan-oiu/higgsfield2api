@@ -53,10 +53,12 @@ func TestConsoleSessionDataAndLiveSettings(t *testing.T) {
 	}
 	call("GET", "/admin/", "", "", 200)
 	call("GET", "/admin/api/jobs", "", "", 401)
+	call("DELETE", "/admin/api/jobs/video_1", "", "", 401)
 	call("GET", "/admin/api/settings/proxy", "", "", 401)
 	call("POST", "/admin/api/session", `{"key":"project-only"}`, "", 401)
 	reply := call("POST", "/admin/api/session", `{"key":"`+key+`"}`, "http://console.local", 200)
 	cookie = reply.Result().Cookies()[0]
+	call("DELETE", "/admin/api/jobs/video_1", "", "http://external.test", 403)
 	if !cookie.HttpOnly || cookie.Path != "/admin/" || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("incorrect cookie scope")
 	}

@@ -7,21 +7,24 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useRef, useState, type FormEvent } from 'react'
-import { Check, ChevronRight, Copy, ExternalLink, Link2, ListChecks, RefreshCw, Search } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Check, ChevronRight, Copy, ExternalLink, Link2, ListChecks, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { Badge, Empty, ErrorBox, Loading, PageIntro, Pager } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useResource } from '@/hooks/use-resource'
 import {
+  ApiError,
   errorMessage,
   jobPreviewURL,
   query,
@@ -32,6 +35,7 @@ import {
   type Page,
 } from '@/lib/api'
 import { accountName, dateTime, jobCredits, jobDuration, jobLabels, modelName } from '@/lib/display'
+import { JobExchange } from './job-exchange'
 const kindLabels = { image: '图片任务', video: '视频任务' } as const
 
 interface JobMedia {
@@ -187,10 +191,17 @@ function JobResultLink({ jobID }: { jobID: string }) {
 export function JobsTable({
   items,
   kind,
+  selection,
   emptyText = '任务进入网关后会显示在这里。',
 }: {
   items: Job[]
   kind?: JobKind
+  selection?: {
+    ids: string[]
+    onChange: (ids: string[]) => void
+    onDelete: (ids: string[]) => void
+    busy: boolean
+  }
   emptyText?: string
 }) {
   const [selected, setSelected] = useState<Job | null>(null),
@@ -217,12 +228,19 @@ export function JobsTable({
       />
     )
   const current = items.find((j) => j.id === selected?.id) || selected
+  const removable = items.filter((job) => job.status === 'completed' || job.status === 'failed')
+  const checkedCount = selection ? removable.filter((job) => selection.ids.includes(job.id)).length : 0
   return (
     <>
       <div className="min-w-0 px-4 sm:px-6">
         <Table>
           <TableHeader>
             <TableRow>
+              {selection && <TableHead className="w-10">
+                <Checkbox aria-label="选择本页所有已结束任务" disabled={selection.busy || !removable.length}
+                  checked={checkedCount > 0 && (checkedCount === removable.length || 'indeterminate')}
+                  onCheckedChange={(v) => selection.onChange(v === true ? removable.map((j) => j.id) : [])} />
+              </TableHead>}
               <TableHead>任务 ID</TableHead>
               <TableHead>
                 {kind === 'image' ? '图片尺寸' : kind === 'video' ? '视频规格' : '类型'}
@@ -241,6 +259,12 @@ export function JobsTable({
           <TableBody>
             {items.map((j) => (
               <TableRow key={j.id}>
+                {selection && <TableCell>
+                  <Checkbox aria-label={'选择任务 ' + j.id} checked={selection.ids.includes(j.id)}
+                    disabled={selection.busy || j.status === 'queued' || j.status === 'in_progress'}
+                    onCheckedChange={(v) => selection.onChange(v === true
+                      ? [...selection.ids, j.id] : selection.ids.filter((id) => id !== j.id))} />
+                </TableCell>}
                 <TableCell>
                   <Button
                     variant="link"
@@ -277,6 +301,11 @@ export function JobsTable({
                   >
                     <ChevronRight size={16} />
                   </Button>
+                  {selection && <Button variant="ghost" size="icon" className="size-8 text-destructive"
+                    disabled={selection.busy || j.status === 'queued' || j.status === 'in_progress'}
+                    aria-label={'删除任务 ' + j.id} onClick={() => selection.onDelete([j.id])}>
+                    <Trash2 size={16} />
+                  </Button>}
                 </TableCell>
               </TableRow>
             ))}
@@ -330,6 +359,7 @@ export function JobsTable({
                 ))}
               </dl>
               {current.error && <ErrorBox message={current.error} />}
+              <JobExchange key={current.id} job={current} />
               {current.status === 'completed' && <JobShare key={current.id} jobID={current.id} />}
             </>
           )}
@@ -351,14 +381,64 @@ function Jobs({ kind }: { kind: JobKind }) {
     [input, setInput] = useState(''),
     [search, setSearch] = useState(''),
     [page, setPage] = useState(1)
+  const [selectedIDs, setSelectedIDs] = useState<string[]>([])
+  const [targets, setTargets] = useState<string[]>([])
+  const [deleting, setDeleting] = useState(false)
+  const [deleteNotice, setDeleteNotice] = useState('')
+  const [deleteErrors, setDeleteErrors] = useState<string[]>([])
   const resource = useResource<Page<Job>>(
     '/jobs?' + query({ kind, status, account, q: search, page, limit: 20 }),
     15000,
   )
   const accounts = useResource<{ items: Account[] }>('/accounts')
+  const visibleSelection = resource.data?.items.filter((j) => selectedIDs.includes(j.id)).map((j) => j.id) ?? []
+  const lastPage = resource.data && Math.max(1, Math.ceil(resource.data.total / resource.data.limit))
+  useEffect(() => {
+    if (lastPage && page > lastPage) {
+      setPage(lastPage)
+      setSelectedIDs([])
+    }
+  }, [lastPage, page])
+  function changePage(next: number) {
+    setSelectedIDs([])
+    setDeleteErrors([])
+    setDeleteNotice('')
+    setPage(next)
+  }
+  async function remove() {
+    if (!targets.length || deleting) return
+    setDeleting(true)
+    setDeleteNotice('')
+    setDeleteErrors([])
+    const failed: string[] = [], errors: string[] = []
+    let deleted = 0, missing = 0
+    for (const id of targets) {
+      try {
+        await request<void>('/jobs/' + encodeURIComponent(id), 'DELETE')
+        deleted++
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          missing++
+        } else {
+          failed.push(id)
+          errors.push(id + ' · ' + errorMessage(err))
+        }
+      }
+    }
+    setSelectedIDs((ids) => ids.filter((id) => !targets.includes(id) || failed.includes(id)))
+    setDeleteNotice([
+      deleted > 0 && '已删除 ' + deleted + ' 条任务日志。',
+      missing > 0 && missing + ' 条任务日志已不存在。',
+      failed.length > 0 && failed.length + ' 条删除失败。',
+    ].filter(Boolean).join(' '))
+    setDeleteErrors(errors)
+    setTargets([])
+    setDeleting(false)
+    resource.refresh()
+  }
   function submit(e: FormEvent) {
     e.preventDefault()
-    setPage(1)
+    changePage(1)
     setSearch(input.trim())
   }
   return (
@@ -403,7 +483,7 @@ function Jobs({ kind }: { kind: JobKind }) {
             value={status || '*'}
             onChange={(v) => {
               setStatus(v === '*' ? '' : v)
-              setPage(1)
+              changePage(1)
             }}
             options={[
               { value: '*', label: '全部状态' },
@@ -415,28 +495,52 @@ function Jobs({ kind }: { kind: JobKind }) {
             value={account || '*'}
             onChange={(v) => {
               setAccount(v === '*' ? '' : v)
-              setPage(1)
+              changePage(1)
             }}
             options={[
               { value: '*', label: '全部账号' },
               ...(accounts.data?.items || []).map((a) => ({ value: a.id, label: accountName(a) })),
             ]}
           />
+          <Button variant="outline" type="button" disabled={!visibleSelection.length || deleting}
+            onClick={() => setTargets(visibleSelection)}>
+            <Trash2 />删除所选{visibleSelection.length > 0 && '（' + visibleSelection.length + '）'}
+          </Button>
         </form>
+        {deleteNotice && <p role="status" className="px-6 text-sm">{deleteNotice}</p>}
+        {deleteErrors.length > 0 && <ul role="alert" className="space-y-1 break-all px-6 text-sm text-destructive">
+          {deleteErrors.map((message) => <li key={message}>{message}</li>)}
+        </ul>}
         {resource.error && <ErrorBox message={resource.error} retry={resource.refresh} />}
         {resource.data ? (
           <>
             <JobsTable
               items={resource.data.items ?? []}
               kind={kind}
+              selection={{ ids: visibleSelection, onChange: setSelectedIDs, onDelete: setTargets, busy: deleting }}
               emptyText={search || status || account ? '试试更改搜索条件或筛选项。' : undefined}
             />
-            <Pager {...resource.data} onPage={setPage} />
+            <Pager {...resource.data} onPage={changePage} />
           </>
         ) : (
           resource.loading && <Loading />
         )}
       </Card>
+      <Dialog open={targets.length > 0} onOpenChange={(open) => { if (!open && !deleting) setTargets([]) }}>
+        <DialogContent className="sm:max-w-lg" showCloseButton={!deleting}>
+          <DialogHeader>
+            <DialogTitle>删除 {targets.length} 条{kind === 'image' ? '图片' : '视频'}任务日志？</DialogTitle>
+            <DialogDescription>任务记录、请求与响应快照及关联的归档文件将被永久删除。归档文件包括网关本地文件或对象存储中的成品，已缓存的公网文件可能在缓存过期前仍可访问。</DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-40 space-y-1 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
+            {targets.map((id) => <li key={id} className="break-all">{id}</li>)}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setTargets([])}>取消</Button>
+            <Button variant="destructive" disabled={deleting} onClick={remove}>{deleting ? '正在删除…' : '确认删除'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

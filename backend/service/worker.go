@@ -40,6 +40,9 @@ func imageSuffix(b []byte) string {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	if exchange, ok := w.(*submissionWriter); ok {
+		exchange.response = jsonResponseSnapshot(status, v)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)

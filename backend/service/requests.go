@@ -57,6 +57,11 @@ func readInput(w http.ResponseWriter, r *http.Request) (input, error) {
 	if err != nil {
 		return p, err
 	}
+	files := p.Medias
+	if len(p.Reference) != 0 {
+		files = append(files, VideoMedia{Role: "input_reference", Data: p.Reference})
+	}
+	submittedFields := fields
 	fields, err = mergeNativeParams(fields)
 	if err != nil {
 		return p, err
@@ -104,6 +109,7 @@ func readInput(w http.ResponseWriter, r *http.Request) (input, error) {
 	if len(fields) > 0 {
 		p.Params = fields
 	}
+	recordRequest(r, submittedFields, files)
 	return p, nil
 }
 

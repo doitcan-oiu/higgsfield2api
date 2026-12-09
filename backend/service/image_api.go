@@ -208,6 +208,7 @@ func readImageEdit(w http.ResponseWriter, r *http.Request) (imageFields, []byte,
 	if err != nil {
 		return f, nil, err
 	}
+	recordRequest(r, fields, uploaded)
 	// Preserve the original single-image payload and idempotency digest.
 	// Native multi-reference requests retain the submitted file order.
 	if len(f.Medias) == 0 && len(uploaded) == 1 && uploaded[0].Role == "image" && len(uploaded[0].Data) <= maxImage && imageSuffix(uploaded[0].Data) != "" {
@@ -277,6 +278,7 @@ func (g *gateway) createImage(w http.ResponseWriter, r *http.Request, p project)
 		apiError(w, 400, "invalid_request_error", err.Error())
 		return
 	}
+	recordRequest(r, fields, nil)
 	g.respondImage(w, r, p, f, nil)
 }
 

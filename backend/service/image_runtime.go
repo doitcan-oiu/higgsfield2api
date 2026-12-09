@@ -145,6 +145,8 @@ func writeImageJobError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrCapacity):
 		w.Header().Set("Retry-After", "1")
 		apiError(w, 429, "capacity_exceeded", "The configured generation capacity is full.")
+	case errors.Is(err, errDeletedJobKey):
+		writeDeletedJobConflict(w)
 	case errors.Is(err, ErrConflict):
 		apiError(w, 409, "idempotency_conflict", "This Idempotency-Key was already used for a different request.")
 	case errors.Is(err, ErrNoReadyAccounts), errors.Is(err, errNoEligibleAccounts):

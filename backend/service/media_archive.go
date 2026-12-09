@@ -3,11 +3,9 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -28,6 +26,14 @@ func (s *Store) initMediaArchives() error {
 		due_at INTEGER NOT NULL DEFAULT 0, lease TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT ''
 	);
 	CREATE INDEX IF NOT EXISTS media_archive_due ON media_archives(due_at, job_id) WHERE ready=0;
+	CREATE TABLE IF NOT EXISTS job_media_objects (
+		job_id TEXT NOT NULL, profile_id INTEGER NOT NULL, object_key TEXT NOT NULL,
+		PRIMARY KEY(job_id,profile_id,object_key)
+	);
+	CREATE TABLE IF NOT EXISTS job_media_writers (
+		token TEXT PRIMARY KEY, job_id TEXT NOT NULL, expires_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS job_media_writer_job ON job_media_writers(job_id,expires_at);
 	CREATE TRIGGER IF NOT EXISTS media_archive_on_completion AFTER UPDATE OF status ON jobs
 	WHEN NEW.status='completed' AND OLD.status!='completed' BEGIN
 		INSERT OR IGNORE INTO media_archives(job_id,profile_id)
@@ -77,6 +83,7 @@ func (s *Store) mediaForJob(ctx context.Context, j Job, enqueue bool) (mediaArch
 	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO media_archives(job_id,profile_id)
 		SELECT j.id,m.profile_id FROM jobs j JOIN media_settings m ON m.id=1
 		WHERE j.id=? AND j.owner_id=? AND j.status='completed'
+		AND NOT EXISTS (SELECT 1 FROM job_deletions d WHERE d.job_id=j.id)
 		AND ((j.kind='image' AND m.proxy_images) OR (j.kind='video' AND m.proxy_videos))`, j.ID, j.OwnerID)
 	if err != nil {
 		return a, err
@@ -99,6 +106,7 @@ func (s *Store) retryMediaAtCurrentDestination(ctx context.Context, j Job) error
 		SET profile_id=m.profile_id, failures=0, due_at=0, last_error=''
 		FROM media_settings AS m
 		WHERE a.job_id=? AND a.ready=0 AND a.failures>0 AND a.lease='' AND m.id=1
+		AND NOT EXISTS (SELECT 1 FROM job_deletions d WHERE d.job_id=a.job_id)
 		AND a.profile_id<>m.profile_id AND ((?='image' AND m.proxy_images) OR (?='video' AND m.proxy_videos))`, j.ID, j.Kind, j.Kind)
 	if err == nil {
 		if n, _ := result.RowsAffected(); n != 0 {
@@ -163,7 +171,9 @@ func (s *Store) claimMedia(ctx context.Context) (mediaLease, error) {
 	lease.token = hex.EncodeToString(token[:])
 	now := time.Now().Unix()
 	err := s.db.QueryRowContext(ctx, `UPDATE media_archives SET lease=?,due_at=?
-		WHERE job_id=(SELECT job_id FROM media_archives WHERE ready=0 AND due_at<=? ORDER BY due_at,job_id LIMIT 1)
+		WHERE job_id=(SELECT a.job_id FROM media_archives a WHERE ready=0 AND due_at<=?
+			AND NOT EXISTS (SELECT 1 FROM job_deletions d WHERE d.job_id=a.job_id)
+			ORDER BY due_at,job_id LIMIT 1)
 		RETURNING job_id,profile_id,failures`, lease.token, now+60, now).Scan(&lease.id, &lease.profileID, &lease.failures)
 	return lease, err
 }
@@ -353,12 +363,14 @@ func (g *gateway) copyMedia(ctx context.Context, j Job, profile mediaStorageProf
 	if ext == "" {
 		return "", "", 0, "上游返回的媒体文件格式无效", errors.New("invalid media format")
 	}
-	digest := sha256.Sum256([]byte(j.OwnerID + "\x00" + j.ID))
 	if profile.Backend == "s3" && mime == "image/svg+xml" {
 		ext = ".download.svg"
 	}
-	key := fmt.Sprintf("%s/%x%s", j.Kind, digest, ext)
-	if err = putMedia(ctx, profile, g.store.mediaRoot, key, f.Name(), mime); err != nil {
+	key := jobMediaPrefix(j) + ext
+	err = g.store.writeJobMedia(ctx, j, profile, key, func(upload context.Context) error {
+		return putMedia(upload, profile, g.store.mediaRoot, key, f.Name(), mime)
+	})
+	if err != nil {
 		return "", "", 0, "写入媒体存储失败，请检查存储空间、连接和凭据", err
 	}
 	if err = g.store.recordVideoMIME(ctx, j, mime); err != nil {

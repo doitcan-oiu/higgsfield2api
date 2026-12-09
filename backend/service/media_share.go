@@ -229,10 +229,14 @@ func (g *gateway) writeVideo(w http.ResponseWriter, r *http.Request, j Job) {
 			result["mime_type"] = mime
 		}
 	}
+	if r.Method == http.MethodGet && (result["status"] == "completed" || result["status"] == "failed") {
+		g.store.recordStatusResponse(r.Context(), j.ID, result)
+	}
 	writeJSON(w, 200, result)
 }
 
 func (c *console) mediaShareRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /admin/api/jobs/{id}/exchange", c.jobExchange)
 	getJob := func(w http.ResponseWriter, r *http.Request) (Job, bool) {
 		j, err := scanJob(c.g.store.db.QueryRowContext(r.Context(), "SELECT "+jobColumns+" FROM jobs WHERE id=?", r.PathValue("id")))
 		if errors.Is(err, sql.ErrNoRows) {

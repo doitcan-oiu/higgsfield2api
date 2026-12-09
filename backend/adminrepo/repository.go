@@ -28,6 +28,10 @@ func Open(ctx context.Context, db *sql.DB) (*Repository, error) {
 		);
 		CREATE INDEX IF NOT EXISTS admin_events_account ON admin_events(account_id, id DESC);
 		CREATE INDEX IF NOT EXISTS admin_events_level ON admin_events(level, id DESC);
+		CREATE INDEX IF NOT EXISTS admin_events_job ON admin_events(job_id) WHERE job_id<>'';
+		CREATE TRIGGER IF NOT EXISTS admin_job_deleted AFTER DELETE ON jobs BEGIN
+			DELETE FROM admin_events WHERE job_id=OLD.id AND job_id<>'';
+		END;
 		CREATE INDEX IF NOT EXISTS jobs_admin_created ON jobs(created_at DESC,id DESC);
 		CREATE INDEX IF NOT EXISTS jobs_admin_kind_created ON jobs(kind,created_at DESC,id DESC);
 		CREATE INDEX IF NOT EXISTS jobs_admin_status ON jobs(status,created_at DESC,id DESC);
@@ -65,7 +69,7 @@ func Open(ctx context.Context, db *sql.DB) (*Repository, error) {
 
 func (r *Repository) Record(ctx context.Context, level, event, message, account, job string) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO admin_events(event_time,level,event,message,account_id,job_id)
-		VALUES(unixepoch(),?,?,?,?,?)`, level, event, message, account, job)
+		SELECT unixepoch(),?,?,?,?,? WHERE ?='' OR EXISTS(SELECT 1 FROM jobs WHERE id=?)`, level, event, message, account, job, job, job)
 	return err
 }
 
