@@ -9,6 +9,7 @@ import { useResource } from '@/hooks/use-resource'
 import { accountPath, errorMessage, request, type AccountDetail, type LoginFlow } from '@/lib/api'
 import { accountLabels, accountPlanLabel, dateTime, modelName, number } from '@/lib/display'
 import { officialAuthorization } from './authorization-link'
+import { AuthorizationCallback } from './authorization-callback'
 import { ProxySettings } from './proxy-settings'
 
 function AuthorizationLink({ href }: { href: string }) {
@@ -86,6 +87,7 @@ export function AccountDetailPanel({
   const [savingTrial, setSavingTrial] = useState(false)
   const [trialError, setTrialError] = useState('')
   const [notice, setNotice] = useState('')
+  const [submittingCallback, setSubmittingCallback] = useState(false)
   const last = useRef('')
   const state = flow.data ?? selected.initial
   const d = detail.data
@@ -271,9 +273,18 @@ export function AccountDetailPanel({
           />
         )}
         {href && <AuthorizationLink key={href} href={href} />}
+        {href && (
+          <AuthorizationCallback
+            key={'callback:' + href}
+            accountID={selected.id}
+            disabled={busy}
+            onBusyChange={setSubmittingCallback}
+            onRefresh={flow.refresh}
+          />
+        )}
         <div className="flex flex-wrap gap-2">
           {waiting || processing || booting || canceling ? (
-            <Button variant="outline" onClick={cancel} disabled={busy || processing || canceling}>
+            <Button variant="outline" onClick={cancel} disabled={busy || submittingCallback || processing || canceling}>
               取消授权
             </Button>
           ) : (

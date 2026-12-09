@@ -319,6 +319,7 @@ func (c *console) routes() http.Handler {
 		v, err := c.accounts.LoginStatus(r.Context(), id)
 		c.respond(w, v, err)
 	}))
+	mux.HandleFunc("POST /admin/api/accounts/{id}/login/callback", registered(c.completeLogin))
 	mux.HandleFunc("DELETE /admin/api/accounts/{id}/login", registered(func(w http.ResponseWriter, r *http.Request, id string) {
 		err := c.accounts.CancelLogin(r.Context(), id)
 		c.respond(w, map[string]bool{"ok": err == nil}, err)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -260,29 +259,12 @@ func (m *accountManager) Callback() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		q, queryErr := url.ParseQuery(r.URL.RawQuery)
-		reply := workerlogin.Reply{State: q.Get("state"), Code: q.Get("code"), Error: q.Get("error")}
-		if queryErr != nil || len(r.URL.RawQuery) > 8192 || len(q["state"]) != 1 || len(q["code"]) > 1 || len(q["error"]) > 1 || (q.Has("iss") && (len(q["iss"]) != 1 || q.Get("iss") != mcpIssuer)) || !reply.Valid() {
+		reply, err := callbackReply(r.URL.RawQuery)
+		if err != nil {
 			http.Error(w, "Invalid authorization response.", 400)
 			return
 		}
-		key := sha256.Sum256([]byte(reply.State))
-		m.mu.Lock()
-		route, ok := m.routes[key]
-		if ok {
-			delete(m.routes, key)
-		}
-		m.mu.Unlock()
-		if !ok || route.expires <= time.Now().Unix() {
-			http.Error(w, "This authorization is no longer pending.", 400)
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
-		defer cancel()
-		account, err := m.worker(route.account)
-		if err == nil {
-			err = account.call(ctx, "POST", "/internal/account/login/callback", reply, &struct{}{})
-		}
+		err = m.completeCallback(r.Context(), "", reply)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if err != nil {
 			http.Error(w, "Higgsfield authorization did not complete. Check the account in the dashboard.", 400)
