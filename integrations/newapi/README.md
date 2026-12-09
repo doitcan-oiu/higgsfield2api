@@ -10,13 +10,14 @@
    若要固定扣费项目，为该分组配置唯一的上游项目。New API 的渠道重试可能把被拒绝的新请求发往同组其他渠道。
 4. 在「模型定价」中打开相应模型及任务插件，保存本团队的价格。上传插件本身不会替实例设置价格。
 
-| 模型 ID | 支持的时长（秒） | 省略 `seconds` 时 |
-| --- | --- | --- |
-| `seedance_2_0` | 4–15 | 4 |
-| `seedance_2_5` | 4–30 | 4 |
-| `kling3_0_turbo` | 5、10 | 5 |
+New API 在安装插件时读取静态模型声明。附带的插件已列出当前发现的 70 个视频模型。要按自己的网关项目安装，或在 Higgsfield 新增模型后更新声明，在仓库根目录运行以下命令，再上传生成的 `/tmp/higgsfield-plugin.js` 并更新渠道模型。Go 网关直接读取上游的模型目录。
 
-当前默认视频模型为 `seedance_2_5`。Higgsfield 已停用 `seedance1_5`，既有渠道升级插件后，可在渠道中显式选择新的模型并核对定价。已有任务仍可通过原任务 ID 查询。
+```sh
+curl -fsS "$base/v1/models" -H "Authorization: Bearer $key" \
+  | node integrations/newapi/build-plugin.mjs > /tmp/higgsfield-plugin.js
+```
+
+`base` 为网关地址，`key` 为该项目的网关密钥。普通视频请求的默认模型是 `seedance_2_5`。模型可用参数和素材角色见该项目的 `GET /v1/models`。试用账号提交使用 Unlimited。要在混合池中也限定整条请求只用 Unlimited，可通过支持 `requestHeaders` 的 New API 版本发送 `X-Higgsfield-Billing-Mode: unlimited`。
 
 ## 内部计费
 
@@ -28,6 +29,8 @@
 | 按视频秒数收费 | `tier("standard", u("seconds") * 0.02)` | 5 秒 $0.10，10 秒 $0.20 |
 
 New API 在创建任务时预扣，完成时结算，失败状态进入 New API 的退款流程。状态轮询和内容下载读取已创建的任务。要核对计费，在模型定价页用上表的 5 秒和 10 秒预览，再查看实际测试任务的消费日志、分组倍率、结算金额和任务 ID。
+
+插件 1.1.0 在视频查询响应中透传网关算出的 `usage.prompt_tokens`、`usage.completion_tokens`、`usage.total_tokens` 和 `usage_source: "estimated"`。历史任务缺少原始提示词、或媒体缺少时长和尺寸时，响应仅返回可计算的部分。Token 供调用者查看，渠道按任务数或秒数结算。需要同时升级网关和插件。
 
 ## 调用
 
@@ -44,7 +47,7 @@ curl --fail-with-body -sS "$NEWAPI_URL/v1/videos/$video_id" \
   -H "Authorization: Bearer $NEWAPI_TOKEN"
 ```
 
-图生视频时，在创建命令中追加一个 `-F 'input_reference=@frame.png'` 表单项。支持 PNG、JPEG 和 WebP，单张上限为 10 MiB。等查询返回 `status=completed` 后，下载 MP4。
+旧的首帧字段 `input_reference` 仍可使用。多模态请求可传 `-F 'params={"mode":"omni_reference","duration":5}'`、`-F 'video_references=@clip.mp4'`、`-F 'audio_references=@music.wav'` 等字段，同一个角色可以有多个文件。指定原生 `duration` 时省略 `seconds`。任务完成后即可下载视频。
 
 ```sh
 curl --fail -sS "$NEWAPI_URL/v1/videos/$video_id/content" \

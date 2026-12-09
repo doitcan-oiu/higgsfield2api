@@ -98,7 +98,7 @@ func newWorkerHandler(upstream engine, a Account, token string, accounts *worker
 	}
 	mux.HandleFunc("POST /internal/images", generation(func(w http.ResponseWriter, r *http.Request) {
 		var p imageWorkerInput
-		if err := decodeJSON(http.MaxBytesReader(w, r.Body, 15<<20), &p); err != nil {
+		if err := decodeNativeWorker(http.MaxBytesReader(w, r.Body, maxMediaRequest), &p); err != nil {
 			respond(w, nil, &UpstreamError{Status: 400, Message: "Invalid worker payload."})
 			return
 		}
@@ -114,7 +114,7 @@ func newWorkerHandler(upstream engine, a Account, token string, accounts *worker
 	}))
 	mux.HandleFunc("POST /internal/jobs", generation(func(w http.ResponseWriter, r *http.Request) {
 		var p workerInput
-		if err := decodeJSON(http.MaxBytesReader(w, r.Body, 15<<20), &p); err != nil {
+		if err := decodeNativeWorker(http.MaxBytesReader(w, r.Body, maxMediaRequest), &p); err != nil {
 			respond(w, nil, &UpstreamError{Status: 400, Message: "Invalid worker payload."})
 			return
 		}
@@ -122,7 +122,11 @@ func newWorkerHandler(upstream engine, a Account, token string, accounts *worker
 			respond(w, nil, &UpstreamError{Status: 400, Message: err.Error()})
 			return
 		}
-		req := GenerateRequest{Model: p.Model, Prompt: p.Prompt, Seconds: p.Seconds, Size: p.Size, TrialOnly: p.TrialOnly, TrialPlan: p.TrialPlan, UnlimitedOnly: p.UnlimitedOnly, ExpectedWorkspace: p.ExpectedWorkspace}
+		if (p.DraftJobID != "" && p.DraftUpstreamID == "") || (p.DraftUpstreamID != "" && !upstreamJobID.MatchString(p.DraftUpstreamID)) {
+			respond(w, nil, &UpstreamError{Status: 400, Message: "Draft reference was not resolved by the gateway."})
+			return
+		}
+		req := GenerateRequest{Model: p.Model, Prompt: p.Prompt, Seconds: p.Seconds, Size: p.Size, TrialOnly: p.TrialOnly, TrialPlan: p.TrialPlan, UnlimitedOnly: p.UnlimitedOnly, ExpectedWorkspace: p.ExpectedWorkspace, Params: p.Params, Medias: p.Medias, DraftJobID: p.DraftUpstreamID}
 		if len(p.Reference) > 0 {
 			f, err := os.CreateTemp("", "higgs-ref-*"+imageSuffix(p.Reference))
 			if err != nil {
@@ -148,6 +152,29 @@ func newWorkerHandler(upstream engine, a Account, token string, accounts *worker
 	mux.HandleFunc("GET /internal/balance", func(w http.ResponseWriter, r *http.Request) {
 		bal, err := upstream.Balance(r.Context(), a)
 		respond(w, bal, err)
+	})
+	mux.HandleFunc("GET /internal/models", func(w http.ResponseWriter, r *http.Request) {
+		unlimited := r.URL.Query().Get("unlim") == "true"
+		if !r.URL.Query().Has("unlim") {
+			if scope, ok := upstream.(interface {
+				modelCatalogUnlimited(context.Context) (bool, error)
+			}); ok {
+				var err error
+				unlimited, err = scope.modelCatalogUnlimited(r.Context())
+				if err != nil {
+					respond(w, nil, err)
+					return
+				}
+			}
+		}
+		if provider, ok := upstream.(interface {
+			modelCatalog(context.Context, bool) (modelCatalog, error)
+		}); ok {
+			catalog, err := provider.modelCatalog(r.Context(), unlimited)
+			respond(w, catalog, err)
+			return
+		}
+		respond(w, legacyModelCatalog(unlimited), nil)
 	})
 	want := sha256.Sum256([]byte(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,11 +259,18 @@ func (c remote) call(ctx context.Context, method, path string, payload any, dest
 		return &UpstreamError{Status: 502, Message: "Account worker is unreachable.", Uncertain: maySubmit}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-	if err != nil || len(data) > 2<<20 {
+	responseLimit := 2 << 20
+	if isModelCatalogPath(path) {
+		responseLimit = maxModelCatalogBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(responseLimit)+1))
+	if err != nil || len(data) > responseLimit {
 		return &UpstreamError{Status: 502, Message: "Incomplete account worker response.", Uncertain: maySubmit}
 	}
 	if resp.StatusCode != 200 {
+		if isModelCatalogPath(path) && (resp.StatusCode == 404 || resp.StatusCode == 405 || resp.StatusCode == 501) {
+			return &UpstreamError{Status: resp.StatusCode, Message: "Account worker has no model catalog route."}
+		}
 		var e UpstreamError
 		if json.Unmarshal(data, &e) == nil && e.Status == resp.StatusCode && e.Status >= 400 && e.Status <= 599 && e.Message != "" {
 			return &e

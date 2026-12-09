@@ -28,11 +28,21 @@ type imageGatewayFixture struct {
 	reference   []byte
 	submissions atomic.Int32
 	uploads     atomic.Int32
+	params      chan map[string]any
+	uploaded    chan []byte
+	confirmed   chan string
 }
 
-func newImageGatewayFixture(t *testing.T) *imageGatewayFixture {
+func newImageGatewayFixture(t *testing.T, model ...string) *imageGatewayFixture {
 	t.Helper()
 	s := &imageGatewayFixture{videoSystem: newVideoSystem(t)}
+	s.params = make(chan map[string]any, 16)
+	s.uploaded = make(chan []byte, maxMediaCount)
+	s.confirmed = make(chan string, maxMediaCount)
+	expectedModel := "gpt_image_2"
+	if len(model) != 0 {
+		expectedModel = model[0]
+	}
 	s.server.Client().Timeout = 15 * time.Second
 	s.g.projects[sha256.Sum256([]byte("owner-key"))] = project{ID: "owner", Accounts: []string{"a"}}
 	asset := image.NewRGBA(image.Rect(0, 0, 6, 4))
@@ -66,6 +76,7 @@ func newImageGatewayFixture(t *testing.T) *imageGatewayFixture {
 					Params   map[string]any
 					JobID    string
 					MediaIDs []string `json:"media_ids"`
+					Type     string
 				}
 			}
 		}
@@ -98,13 +109,15 @@ func newImageGatewayFixture(t *testing.T) *imageGatewayFixture {
 				if len(req.Params.Arguments.MediaIDs) != 1 || req.Params.Arguments.MediaIDs[0] != "ref" || s.uploads.Load() == 0 {
 					t.Error("confirmation before reference upload")
 				}
+				s.confirmed <- req.Params.Arguments.Type
 				result = map[string]any{"results": []map[string]any{{"media_id": "ref"}}}
 			case "generate_image":
 				id := s.submissions.Add(1)
 				p := req.Params.Arguments.Params
-				if p["model"] != "gpt_image_2" || p["use_unlim"] != false || p["count"] != float64(1) {
+				if p["model"] != expectedModel || p["use_unlim"] != false || p["count"] != float64(1) {
 					t.Errorf("unexpected model/billing/count: %v", p)
 				}
+				s.params <- p
 				if p["prompt"] == "edit the reference" {
 					media, _ := p["medias"].([]any)
 					if len(media) != 1 {
@@ -143,9 +156,10 @@ func newImageGatewayFixture(t *testing.T) *imageGatewayFixture {
 			if err != nil || r.Method != "PUT" || r.Header.Get("Authorization") != "" || r.URL.String() != "https://storage.googleapis.com/fixture/ref" {
 				t.Error("invalid reference upload")
 			}
-			if _, fm, err := image.DecodeConfig(bytes.NewReader(b)); err != nil || fm != "png" {
-				t.Error("invalid uploaded bytes")
+			if info, err := mediaMetadata(b); err != nil || r.Header.Get("Content-Type") != info.MIME {
+				t.Errorf("invalid uploaded bytes or MIME: %v", err)
 			}
+			s.uploaded <- b
 			s.uploads.Add(1)
 			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 		})}, nil
@@ -313,7 +327,7 @@ func TestImageGatewayEditAndRejections(t *testing.T) {
 		t.Fatal("corrupt image was not rejected during validation")
 	}
 	postEdit("image", 0, false, 400)
-	postEdit("image", 2, false, 400)
+	postEdit("image", 2, false, 409) // Different native multi-image input cannot reuse the single-image key.
 	postEdit("image", 1, true, 400)
 	if s.uploads.Load() != 1 || s.submissions.Load() != 1 {
 		t.Fatal("unexpected duplicate image or upload")

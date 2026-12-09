@@ -335,6 +335,7 @@ func TestMCPAdapterUploadResultEnvelopes(t *testing.T) {
 		{"nested target", `{"data":{"uploads":[{"media_id":"image-ref","upload_url":"https://storage.googleapis.com/example/ref.png"}]}}`, `{"success":true}`, 204, false},
 		{"direct target", `{"media_id":"image-ref","url":"https://storage.googleapis.com/example/ref.png"}`, `Upload confirmed`, 200, false},
 		{"confirm denied", `{"media_id":"image-ref","upload_url":"https://storage.googleapis.com/example/ref.png"}`, `{"error":"invalid media"}`, 200, true},
+		{"confirmation failed", `{"media_id":"image-ref","upload_url":"https://storage.googleapis.com/example/ref.png"}`, `{"results":[{"media_id":"image-ref","status":"failed"}]}`, 200, true},
 		{"upload failed", `{"media_id":"image-ref","upload_url":"https://storage.googleapis.com/example/ref.png"}`, "", 403, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3,11 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -92,15 +92,35 @@ func (g *gateway) content(w http.ResponseWriter, r *http.Request, p project) {
 		g.serveStored(w, r, archive)
 		return
 	}
-	resp, err := g.fetchCompletedAsset(r.Context(), j, r.Method, r.Header.Get("Range"))
+	resp, j, err := g.fetchCompletedAssetJob(r.Context(), j, r.Method, r.Header.Get("Range"))
 	if err != nil {
 		apiError(w, 502, "download_failed", "Could not retrieve the finished video.")
 		return
 	}
 	defer resp.Body.Close()
-	if (resp.StatusCode == 200 || resp.StatusCode == 206) && (strings.HasPrefix(resp.Header.Get("Content-Type"), "text/") || strings.Contains(resp.Header.Get("Content-Type"), "json")) {
-		apiError(w, 502, "download_failed", "Upstream returned a document instead of video bytes.")
+	typ, err := videoResponseMIME(resp, r.Method, j.MIMEType)
+	if err == nil && typ == "" && (resp.StatusCode == 200 || resp.StatusCode == 206) {
+		// A HEAD or middle range from an octet-stream CDN needs a small
+		// header probe; never label every native artifact as MP4.
+		var head *http.Response
+		head, err = g.fetchAsset(r.Context(), http.MethodGet, j.ResultURL, "bytes=0-511")
+		if err == nil {
+			defer head.Body.Close()
+			if head.StatusCode == 200 || head.StatusCode == 206 {
+				var data []byte
+				data, err = io.ReadAll(io.LimitReader(head.Body, 512))
+				if err == nil {
+					typ, err = videoAssetMIME(data, j.MIMEType)
+				}
+			} else {
+				err = errors.New("video header unavailable")
+			}
+		}
+	}
+	if err != nil {
+		apiError(w, 502, "download_failed", "Upstream returned an invalid video artifact.")
 		return
 	}
-	serveMediaResponse(w, r, resp, "video/mp4")
+	_ = g.store.recordVideoMIME(r.Context(), j, typ)
+	serveMediaResponse(w, r, resp, typ)
 }

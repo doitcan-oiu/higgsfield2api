@@ -109,6 +109,8 @@ func serveMediaResponse(w http.ResponseWriter, r *http.Request, resp *http.Respo
 		}
 	}
 	w.Header().Set("Content-Type", mime)
+	setImageDownloadSafety(w, mime, r.PathValue("id"))
+	setVideoDownloadSafety(w, mime, r.PathValue("id"))
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
 		if _, err := io.Copy(w, resp.Body); err != nil {
@@ -172,6 +174,12 @@ func (g *gateway) writeVideo(w http.ResponseWriter, r *http.Request, j Job) {
 			result["status"] = "in_progress"
 			result["progress"] = 99
 			delete(result, "completed_at")
+		} else if usage := videoUsage(j); usage != nil {
+			result["usage"] = usage
+			result["usage_source"] = "estimated"
+		}
+		if j.IsDraft && result["status"] == "completed" {
+			result["draft_id"] = j.ID
 		}
 		if a.Status == "ready" {
 			link, err := g.mediaLink(r, j)
@@ -181,6 +189,13 @@ func (g *gateway) writeVideo(w http.ResponseWriter, r *http.Request, j Job) {
 			}
 			result["url"] = link.URL
 			result["expires_at"] = link.ExpiresAt
+		}
+		mime := j.MIMEType
+		if a.Status == "ready" && a.mime != "" {
+			mime = a.mime
+		}
+		if mime != "" {
+			result["mime_type"] = mime
 		}
 	}
 	writeJSON(w, 200, result)

@@ -35,9 +35,15 @@ type Job struct {
 	Model, Seconds, Size   string
 	Status, UpstreamID     string
 	ResultURL, Error       string
+	MIMEType               string
 	Progress               int
 	CreatedAt, CompletedAt int64
 	CreditsUsed            *float64
+	PromptTokens           *int64
+	InputVideoMS           int64 // -1 when a reference container does not report a duration.
+	VideoFPS               float64
+	IsDraft                bool
+	WorkspaceID            string
 }
 
 type Store struct {
@@ -158,12 +164,14 @@ func (s *Store) Close() error {
 }
 
 const jobColumns = `id, owner_id, account_id, model, seconds, size, status,
-	upstream_id, result_url, error, progress, created_at, completed_at, kind, error_http_status, credits_used`
+	upstream_id, result_url, error, progress, created_at, completed_at, kind, error_http_status, credits_used, prompt_tokens,
+	input_video_ms, video_fps, is_draft, job_workspace_id, mime_type`
 
 func scanJob(row interface{ Scan(...any) error }, extra ...any) (Job, error) {
 	var j Job
 	fields := []any{&j.ID, &j.OwnerID, &j.AccountID, &j.Model, &j.Seconds, &j.Size,
-		&j.Status, &j.UpstreamID, &j.ResultURL, &j.Error, &j.Progress, &j.CreatedAt, &j.CompletedAt, &j.Kind, &j.ErrorHTTPStatus, &j.CreditsUsed}
+		&j.Status, &j.UpstreamID, &j.ResultURL, &j.Error, &j.Progress, &j.CreatedAt, &j.CompletedAt, &j.Kind, &j.ErrorHTTPStatus, &j.CreditsUsed, &j.PromptTokens,
+		&j.InputVideoMS, &j.VideoFPS, &j.IsDraft, &j.WorkspaceID, &j.MIMEType}
 	err := row.Scan(append(fields, extra...)...)
 	return j, err
 }
@@ -182,6 +190,9 @@ func (s *Store) reserveTiered(ctx context.Context, j Job, idemKey, digest string
 	defer tx.Rollback()
 	if j.Kind == "" {
 		j.Kind = "video"
+	}
+	if j.Kind != "video" {
+		j.PromptTokens = nil
 	}
 	if idemKey != "" {
 		var previousDigest string
@@ -206,9 +217,11 @@ func (s *Store) reserveTiered(ctx context.Context, j Job, idemKey, digest string
 		j.CreatedAt = time.Now().Unix()
 	}
 	row := tx.QueryRowContext(ctx, `INSERT INTO jobs
-		(id, owner_id, account_id, model, seconds, size, status, created_at, idem_key, request_digest, kind)
-		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, NULLIF(?, ''), ?, ?) RETURNING `+jobColumns,
-		j.ID, j.OwnerID, account, j.Model, j.Seconds, j.Size, j.CreatedAt, idemKey, digest, j.Kind)
+		(id, owner_id, account_id, model, seconds, size, status, created_at, idem_key, request_digest, kind, prompt_tokens,
+		input_video_ms, video_fps, is_draft, job_workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?) RETURNING `+jobColumns,
+		j.ID, j.OwnerID, account, j.Model, j.Seconds, j.Size, j.CreatedAt, idemKey, digest, j.Kind, j.PromptTokens,
+		j.InputVideoMS, j.VideoFPS, j.IsDraft, tiers.workspace[account])
 	stored, err := scanJob(row)
 	if err != nil {
 		return Job{}, false, err
@@ -241,8 +254,8 @@ func (s *Store) reassignUnsubmitted(ctx context.Context, j Job, tiers accountTie
 	if err != nil {
 		return Job{}, err
 	}
-	stored, err := scanJob(tx.QueryRowContext(ctx, `UPDATE jobs SET account_id=? WHERE `+pending+` RETURNING `+jobColumns,
-		account, j.OwnerID, j.ID, j.AccountID))
+	stored, err := scanJob(tx.QueryRowContext(ctx, `UPDATE jobs SET account_id=?, job_workspace_id=? WHERE `+pending+` RETURNING `+jobColumns,
+		account, tiers.workspace[account], j.OwnerID, j.ID, j.AccountID))
 	if err != nil {
 		return Job{}, err
 	}
@@ -465,16 +478,29 @@ func (s *Store) Update(ctx context.Context, owner, id string, state JobState) er
 	default:
 		return fmt.Errorf("unknown job status %q", state.Status)
 	}
+	var seconds, size string
+	var fps float64
+	if state.Status == "completed" && state.VideoOutput != nil {
+		seconds, size, fps = state.VideoOutput.values()
+	}
+	state.MIMEType = canonicalVideoMIME(state.MIMEType)
 	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = ?,
 		progress = MAX(progress, ?),
-		result_url = CASE WHEN ? = 'completed' AND ? <> '' THEN ? ELSE result_url END,
+		result_url = CASE WHEN ? = 'completed' AND ? <> '' AND (mime_type<>'application/zip' OR ?='application/zip') THEN ? ELSE result_url END,
+		mime_type = CASE WHEN kind='video' AND ?='completed' AND ?<>'' THEN
+			CASE WHEN mime_type='application/zip' AND ?<>'application/zip' THEN mime_type
+			WHEN ?<>'' OR result_url<>? THEN ? ELSE mime_type END ELSE mime_type END,
 		error = CASE WHEN ? = 'failed' AND ? <> '' THEN ? ELSE error END,
 		credits_used = COALESCE(credits_used, ?),
+		seconds = CASE WHEN kind='video' AND ?<>'' THEN ? ELSE seconds END,
+		size = CASE WHEN kind='video' AND ?<>'' THEN ? ELSE size END,
+		video_fps = CASE WHEN kind='video' AND ?>0 THEN ? ELSE video_fps END,
 		completed_at = CASE WHEN ? IN ('completed','failed') AND completed_at = 0 THEN ? ELSE completed_at END
 		WHERE owner_id = ? AND id = ? AND upstream_id <> ''
 		  AND (status = 'queued' OR (status = 'in_progress' AND ? <> 'queued') OR status = ?)`,
-		state.Status, min(max(state.Progress, 0), 100), state.Status, state.ResultURL, state.ResultURL,
-		state.Status, state.Error, state.Error, validPayment(state.CreditsUsed), state.Status, time.Now().Unix(), owner, id, state.Status, state.Status)
+		state.Status, min(max(state.Progress, 0), 100), state.Status, state.ResultURL, state.MIMEType, state.ResultURL,
+		state.Status, state.ResultURL, state.MIMEType, state.MIMEType, state.ResultURL, state.MIMEType,
+		state.Status, state.Error, state.Error, validPayment(state.CreditsUsed), seconds, seconds, size, size, fps, fps, state.Status, time.Now().Unix(), owner, id, state.Status, state.Status)
 	if err == nil && (state.Status == "completed" || state.Status == "failed") {
 		s.notifyTerminal(id)
 		if state.Status == "completed" {

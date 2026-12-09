@@ -25,11 +25,12 @@ type mcpAllowance struct {
 }
 
 type mcpAllowanceCache struct {
-	mu    sync.Mutex
-	scope mcpAllowanceScope
-	until time.Time
-	value mcpAllowance
-	err   error
+	mu        sync.Mutex
+	scope     mcpAllowanceScope
+	until     time.Time
+	value     mcpAllowance
+	err       error
+	trialOnly bool
 }
 
 func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) error {
@@ -40,6 +41,9 @@ func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) er
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if cache.scope != key {
+		if cache.scope.workspace != key.workspace || cache.scope.email != key.email || cache.scope.identity != key.identity {
+			cache.trialOnly = false
+		}
 		cache.scope, cache.until, cache.value, cache.err = key, time.Time{}, mcpAllowance{}, nil
 	}
 	if !time.Now().Before(cache.until) {
@@ -79,6 +83,12 @@ func (m *mcpEngine) applyMCPAllowance(ctx context.Context, info *accountInfo) er
 	if v.available != nil && *v.available {
 		info.MCPTrial = true
 	}
+	if info.Source == "upstream" && info.Lifecycle == "active" {
+		cache.trialOnly = false
+	} else if info.MCPTrial || info.TrialExpiresAt > 0 {
+		cache.trialOnly = true
+	}
+	info.MCPTrialOnly = cache.trialOnly
 	return nil
 }
 
@@ -133,7 +143,8 @@ func (m *mcpEngine) mediaAllowance(ctx context.Context, kind string) (mcpAllowan
 	params := map[string]any{"action": "list", "type": kind, "unlim": true, "limit": 100}
 	var value mcpAllowance
 	seen := map[string]bool{}
-	for {
+	seenModels := map[string]bool{}
+	for page := 0; page < maxModelCatalogPages; page++ {
 		o, err := m.invoke(ctx, "models_explore", params, false)
 		if err != nil {
 			return mcpAllowance{}, err
@@ -151,9 +162,8 @@ func (m *mcpEngine) mediaAllowance(ctx context.Context, kind string) (mcpAllowan
 		}
 		for _, row := range rows {
 			id := row.text("id")
-			_, video := durations[id]
-			_, image := imageModels[id]
-			if ((kind == "video" && video) || (kind == "image" && image)) && row.flag("supports_unlim") {
+			if validCatalogModelID(id) && row.flag("supports_unlim") && !seenModels[id] {
+				seenModels[id] = true
 				value.models = append(value.models, id)
 			}
 		}
@@ -161,12 +171,13 @@ func (m *mcpEngine) mediaAllowance(ctx context.Context, kind string) (mcpAllowan
 			return value, nil
 		}
 		next := o.text("next_page_token")
-		if next == "" || seen[next] {
+		if next == "" || len(next) > 2048 || seen[next] {
 			return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费模型目录分页无效。", false)
 		}
 		seen[next] = true
 		params["after"] = next
 	}
+	return mcpAllowance{}, toolFailure(502, "Higgsfield MCP 免费模型目录分页过多。", false)
 }
 
 func catalogAllowance(o toolObject) (mcpAllowance, error) {

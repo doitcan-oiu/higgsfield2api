@@ -185,8 +185,18 @@ func (e readinessCache) legacyPinned() bool {
 // A configured project is pinned to its listed workers. Only the shared pool
 // automatically adds and prioritizes the workspaces discovered by the registry.
 func (g *gateway) generationAccounts(p project, in input) accountTiers {
-	compatible := mcpTrialVideo(in.Model, in.Size, in.Seconds, len(in.Reference) > 0)
+	compatible := mcpTrialVideoRequest(in.Model, in.Size, in.Seconds, len(in.Reference) > 0, in.Params, in.Medias, in.DraftJobID)
 	return g.eligibleAccounts(p, in.Model, compatible, in.UnlimitedOnly)
+}
+
+// Native requests may use model capabilities newer than our compatibility
+// defaults. A confirmed trial still sends use_unlim=true; a known model
+// catalog remains authoritative in trialSupports before dispatch and billing.
+func mcpTrialVideoRequest(model, size, seconds string, hasReference bool, params map[string]any, medias []VideoMedia, draft string) bool {
+	if len(params) > 0 || len(medias) > 0 || draft != "" || (len(durations[model]) == 0 && model != retiredVideoModel) {
+		return true
+	}
+	return mcpTrialVideo(model, size, seconds, hasReference)
 }
 
 func (i accountInfo) hasFreeAllowance() bool {
@@ -206,17 +216,16 @@ func (i accountInfo) canPay() bool {
 	}
 	// An identified paid subscription may also have a free model allowance.
 	// On older servers MCPTrial alone only establishes the free entitlement.
-	return !i.hasFreeAllowance() || (i.Source == "upstream" && i.Lifecycle == "active")
+	return (!i.hasFreeAllowance() && !i.MCPTrialOnly && i.TrialExpiresAt == 0) || (i.Source == "upstream" && i.Lifecycle == "active")
 }
 
 func (g *gateway) eligibleAccounts(p project, model string, compatible, strict bool) accountTiers {
 	if g.registry == nil {
 		if strict {
 			tiers := accountTiers{ready: len(p.Accounts) > 0}
-			if compatible {
-				// Pinned workers verify their own live workspace before submission.
-				tiers.trial = p.Accounts
-			}
+			// Explicit Unlimited requests always keep use_unlim=true. Let the
+			// provider decide support for new models and parameter combinations.
+			tiers.trial = p.Accounts
 			return tiers
 		}
 		return accountTiers{regular: p.Accounts}
@@ -235,24 +244,22 @@ func (g *gateway) eligibleAccounts(p project, model string, compatible, strict b
 			if !strict {
 				tiers.regular = append(tiers.regular, id)
 				tiers.paidNoteBindings[id] = trialBinding{account: id}
-			} else if compatible {
+			} else {
 				tiers.trial = append(tiers.trial, id)
 			}
 			continue
 		}
 		if strict {
-			if compatible {
-				// Send use_unlim=true in both tiers. Prefer known allowance holders;
-				// the provider can also accept or reject an opt-in on any ready workspace.
-				if info.MCPUnlimAvailable != nil && *info.MCPUnlimAvailable && info.trialSupports(model) {
-					tiers.trial = append(tiers.trial, id)
-				} else {
-					tiers.regular = append(tiers.regular, id)
-				}
+			// Send use_unlim=true in both tiers. Prefer known allowance holders;
+			// the provider can also accept or reject an opt-in on any ready workspace.
+			if info.MCPUnlimAvailable != nil && *info.MCPUnlimAvailable && info.trialSupports(model) {
+				tiers.trial = append(tiers.trial, id)
+			} else {
+				tiers.regular = append(tiers.regular, id)
 			}
 			continue
 		}
-		if compatible && (info.hasFreeAllowance() || info.subscriptionTrial.trialOnly()) && info.trialSupports(model) {
+		if (compatible || info.MCPUnlimModels != nil) && (info.hasFreeAllowance() || info.subscriptionTrial.trialOnly()) && info.trialSupports(model) {
 			tiers.trial = append(tiers.trial, id)
 			expiry := info.TrialExpiresAt
 			if info.subscriptionTrial.current().Active {

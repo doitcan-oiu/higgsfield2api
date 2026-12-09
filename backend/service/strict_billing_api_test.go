@@ -75,7 +75,7 @@ func TestStrictBillingPoolRejectsImageAndVideoBeforeDispatch(t *testing.T) {
 		s.g.workers[id] = worker
 	}
 	for _, tc := range []struct{ path, body, key string }{
-		{"/v1/images/generations", `{"model":"gpt-image-2","quality":"high","prompt":"harbour"}`, "pool-a-key"},
+		{"/v1/images/generations", `{"model":"gpt-image-2","quality":"high","prompt":"harbour"}`, "empty-pool-key"},
 		{"/v1/videos", strictVideoBody, "empty-pool-key"},
 	} {
 		r := s.request("POST", tc.path, tc.key, strictBillingHeaders(tc.path), strings.NewReader(tc.body), 403)
@@ -133,7 +133,7 @@ func TestStrictBillingPoolRecordsUpstreamUnlimitedRejections(t *testing.T) {
 	}
 	// Account a has an explicit cached denial. Account b has no cached verdict.
 	for _, tc := range []struct{ path, body, key string }{
-		{"/v1/videos", strictVideoBody, "pool-a-key"}, {"/v1/images/generations", strictImageBody, "pool-b-key"},
+		{"/v1/videos", strictVideoBody, "pool-a-key"}, {"/v1/images/generations", `{"model":"gpt-image-2","quality":"high","prompt":"harbour","response_format":"url"}`, "pool-b-key"},
 	} {
 		r := s.request("POST", tc.path, tc.key, strictBillingHeaders(tc.path), strings.NewReader(tc.body), 403)
 		assertBillingErrorCode(t, r, "unlimited_unavailable")

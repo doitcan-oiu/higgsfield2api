@@ -138,6 +138,31 @@ func TestMCPAllowanceLegacyAndOutage(t *testing.T) {
 	}
 }
 
+func TestExhaustingKnownTrialDoesNotEnableCredits(t *testing.T) {
+	e, f := mcpFixture(t, "Ultra", "object")
+	f.catalog = append(f.catalog, mcpTool{Name: "models_explore"})
+	f.answers["models_explore"] = []string{`{"unlim":{"available":true}}`, `{"unlim":{"available":false}}`}
+	info := accountInfo{Status: "ready", WorkspaceID: "w", Plan: "Ultra"}
+	if err := e.applyMCPAllowance(t.Context(), &info); err != nil || !info.MCPTrial || info.canPay() {
+		t.Fatal(info, err)
+	}
+	e.allowance.expirePositive()
+	exhausted := accountInfo{Status: "ready", WorkspaceID: "w", Plan: "Ultra"}
+	if err := e.applyMCPAllowance(t.Context(), &exhausted); err != nil || exhausted.hasFreeAllowance() || exhausted.canPay() {
+		t.Fatal(exhausted, err)
+	}
+	p := project{ID: "pool", Accounts: []string{"trial"}}
+	g := gateway{registry: &accountRegistry{cache: map[string]readinessCache{"trial": {info: exhausted}}}}
+	tiers := g.generationAccounts(p, input{Model: "future-video"})
+	if len(tiers.regular)+len(tiers.trial) != 0 {
+		t.Fatal("exhausted trial eligible for another automatic generation", tiers)
+	}
+	exhausted.subscriptionTrial = subscriptionTrial{Source: "upstream", Lifecycle: "active"}
+	if err := e.applyMCPAllowance(t.Context(), &exhausted); err != nil || !exhausted.canPay() {
+		t.Fatal("confirmed subscription conversion ignored", exhausted, err)
+	}
+}
+
 func TestAccountInspectionPreservesMCPTrialExpiry(t *testing.T) {
 	for _, tc := range []struct {
 		name, catalog string

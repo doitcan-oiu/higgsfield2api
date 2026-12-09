@@ -1,6 +1,40 @@
 {
   "cases": [
     {
+      "name":"preserve an EXR archive as a downloadable file","hook":"listArtifacts","args":[{"status":"SUCCESS","data":{"mime_type":"application/zip"}}],
+      "expected":[{"key":"video","type":"file","mimeType":"application/zip"}]
+    },
+    {
+      "name":"forward explicit unlimited billing through the plugin","hook":"buildSubmitRequest",
+      "args":[{"baseUrl":"https://gateway.example","apiKey":"test","requestBody":{"model":"future-video","mode":"video_edit"},"requestHeaders":{"X-Higgsfield-Billing-Mode":"unlimited","X-Other-Header":"private"}}],
+      "expected":{"method":"POST","url":"https://gateway.example/v1/videos","headers":{"Authorization":"Bearer test","Content-Type":"application/json","X-Higgsfield-Billing-Mode":"unlimited"},"body":{"model":"future-video","mode":"video_edit"}}
+    },
+    {
+      "name":"submit model-native parameters and preserve each media role",
+      "hook":"buildSubmitRequest",
+      "args":[{"baseUrl":"https://gateway.example","apiKey":"test","requestBody":{"model":"future-video","params":{"generate_audio":false,"mode":"omni_reference"}},"files":[{"field":"video_references","ref":"file:1","filename":"a.mp4"},{"field":"audio_references","ref":"file:2","filename":"b.wav"},{"field":"video_references","ref":"file:3","filename":"c.mp4"}]}],
+      "expected":{"url":"https://gateway.example/v1/videos","method":"POST","headers":{"Authorization":"Bearer test"},"bodyType":"multipart","parts":[{"name":"model","value":"future-video"},{"name":"params","value":"{\"generate_audio\":false,\"mode\":\"omni_reference\"}"},{"name":"video_references","fileRef":"file:1","filename":"a.mp4"},{"name":"audio_references","fileRef":"file:2","filename":"b.wav"},{"name":"video_references","fileRef":"file:3","filename":"c.mp4"}]}
+    },
+    {
+      "name":"select a model through its native envelope",
+      "hook":"protocols","path":["openai_video","decodeRequest"],
+      "args":[{"body":{"kind":"json","value":{"params":{"model":"future-video","voice":{"language":"eng"},"fps":30}}}}],
+      "expected":{"kind":"submit","model":"future-video","action":"text_to_video","requestBody":{"model":"future-video","params":{"voice":{"language":"eng"},"fps":30}}}
+    },
+    {
+      "name":"reserve native duration","hook":"extractUsage","args":[{"requestBody":{"model":"future-video","params":{"duration":7.5}}}],
+      "expected":{"requests":1,"seconds":7.5}
+    },
+    {
+      "name":"omit unknown native default duration","hook":"extractUsage","args":[{"requestBody":{"model":"future-video"}}],
+      "expected":{"requests":1}
+    },
+    {
+      "name":"return draft reference and known input estimate","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"estimated"}}],
+      "expected":{"draft_id":"video_draft","usage":{"prompt_tokens":9},"usage_source":"estimated"}
+    },
+    {
       "name":"default omitted video model to Seedance 2.5",
       "hook":"protocols","path":["openai_video","decodeRequest"],
       "args":[{"body":{"kind":"json","value":{"prompt":"park"}}}],
@@ -73,6 +107,31 @@
       "name":"public video fields","hook":"protocols","path":["openai_video","render"],
       "args":[{},{"data":{"id":"sensitive-upstream-id","size":"1280x720","seconds":"5","internal":"private"}}],
       "expected":{"size":"1280x720","seconds":"5"}
+    },
+    {
+      "name":"preserve estimated tokens without exposing private usage metadata","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011,"internal":"private"},"usage_source":"estimated"}}],
+      "expected":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011},"usage_source":"estimated"}
+    },
+    {
+      "name":"preserve nonzero input tokens and combined total","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":112},"usage_source":"estimated"}}],
+      "expected":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":112},"usage_source":"estimated"}
+    },
+    {
+      "name":"historical tasks keep output tokens without fabricating input or total","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"seconds":"5","usage":{"completion_tokens":108000},"usage_source":"estimated"}}],
+      "expected":{"seconds":"5","usage":{"completion_tokens":108000},"usage_source":"estimated"}
+    },
+    {
+      "name":"token display does not change seconds settlement","hook":"extractUsageOnComplete",
+      "args":[{},{},{"seconds":"5","usage":{"prompt_tokens":11,"completion_tokens":108000,"total_tokens":108011},"usage_source":"estimated"}],
+      "expected":{"requests":1,"seconds":5}
+    },
+    {
+      "name":"omit inconsistent input total while retaining output estimate","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"data":{"usage":{"prompt_tokens":12,"completion_tokens":100,"total_tokens":100},"usage_source":"estimated"}}],
+      "expected":{"usage":{"completion_tokens":100},"usage_source":"estimated"}
     },
     {
       "name":"expose MP4 artifact","hook":"listArtifacts","args":[{"status":"SUCCESS"}],

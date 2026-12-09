@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -176,22 +178,29 @@ func TestRetiredVideoModelAndHistoricalReplay(t *testing.T) {
 
 func TestVideoAPIWorkersPersistenceAndDownload(t *testing.T) {
 	s := newVideoSystem(t)
-	const body = `{"model":"seedance_2_5","prompt":"harbour","seconds":8}`
+	const body = `{"model":"seedance_2_5","prompt":"hello","seconds":8}`
 	first := s.postJSON("owner-key", "first", body, 200)
 	firstPath := first.header.Get("Location")
+	if bytes.Contains(first.body, []byte(`"usage"`)) {
+		t.Fatalf("queued job included final usage: %s", first.body)
+	}
 	if !strings.HasPrefix(firstPath, "/v1/videos/video_") || !bytes.Contains(first.body, []byte(`"seconds":"8"`)) {
 		t.Fatalf("invalid video response: %s %s", firstPath, first.body)
 	}
 	var form bytes.Buffer
 	w := multipart.NewWriter(&form)
-	if err := w.WriteField("prompt", "a sunrise"); err != nil {
+	if err := w.WriteField("prompt", "hello"); err != nil {
 		t.Fatal(err)
 	}
 	part, err := w.CreateFormFile("input_reference", "first.png")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := []byte("\x89PNG\r\n\x1a\nimage-data")
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewGray(image.Rect(0, 0, 1280, 960))); err != nil {
+		t.Fatal(err)
+	}
+	ref := img.Bytes()
 	if _, err := part.Write(ref); err != nil {
 		t.Fatal(err)
 	}
@@ -230,11 +239,24 @@ func TestVideoAPIWorkersPersistenceAndDownload(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.g.poll(ctx) }()
 	defer func() { cancel(); <-done }()
-	for _, path := range []string{firstPath, secondPath} {
+	for _, tc := range []struct {
+		path          string
+		input, output int64
+	}{{firstPath, 1, 172800}, {secondPath, 698, 86400}} {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			result := s.request("GET", path, "owner-key", nil, nil, 200)
+			result := s.request("GET", tc.path, "owner-key", nil, nil, 200)
 			if bytes.Contains(result.body, []byte(`"status":"completed"`)) {
+				var video struct {
+					Usage       map[string]int64
+					UsageSource string `json:"usage_source"`
+				}
+				if err := json.Unmarshal(result.body, &video); err != nil || video.UsageSource != "estimated" || video.Usage["completion_tokens"] != tc.output || video.Usage["total_tokens"] != tc.input+tc.output {
+					t.Fatalf("unexpected completed video usage: %s", result.body)
+				}
+				if prompt := video.Usage["prompt_tokens"]; prompt != tc.input {
+					t.Fatalf("unexpected input usage: %s", result.body)
+				}
 				break
 			}
 			if time.Now().After(deadline) {

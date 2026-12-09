@@ -18,10 +18,10 @@ func TestSeedance25UnlimitedResolution(t *testing.T) {
 		{"strict 480p", "480x854", "15", "480p", "9:16", true, false, true},
 		{"automatic 480p", "854x480", "6", "480p", "16:9", false, false, true},
 		{"automatic 720p", "1280x720", "6", "720p", "16:9", false, false, true},
-		{"strict reference", "1280x720", "4", "", "", true, true, false},
-		{"strict 1080p", "1920x1080", "4", "", "", true, false, false},
-		{"strict short", "1280x720", "3", "", "", true, false, false},
-		{"strict long", "720x1280", "31", "", "", true, false, false},
+		{"automatic legacy reference", "1280x720", "4", "", "", false, true, false},
+		{"strict 1080p", "1920x1080", "4", "1080p", "16:9", true, false, true},
+		{"strict short", "1280x720", "3", "720p", "16:9", true, false, true},
+		{"strict long", "720x1280", "31", "720p", "9:16", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			available := true

@@ -13,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -59,21 +58,7 @@ func (g *gateway) handler() http.Handler {
 			f(w, r, p)
 		}
 	}
-	mux.HandleFunc("GET /v1/models", auth(func(w http.ResponseWriter, _ *http.Request, _ project) {
-		names := make([]string, 0, len(durations)+len(imageModels))
-		for m := range durations {
-			names = append(names, m)
-		}
-		for m := range imageModels {
-			names = append(names, m)
-		}
-		sort.Strings(names)
-		models := make([]map[string]any, 0, len(names))
-		for _, m := range names {
-			models = append(models, map[string]any{"id": m, "object": "model", "created": 0, "owned_by": "higgsfield"})
-		}
-		writeJSON(w, 200, map[string]any{"object": "list", "data": models})
-	}))
+	mux.HandleFunc("GET /v1/models", auth(g.models))
 	mux.HandleFunc("GET /balance", auth(func(w http.ResponseWriter, r *http.Request, p project) {
 		rows := map[string]json.RawMessage{}
 		accounts, err := g.poolAccounts(r.Context(), p)
@@ -188,7 +173,23 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 		return
 	}
 	tiers := g.generationAccounts(p, payload)
-	j, fresh, err := g.reserveGeneration(r.Context(), p, Job{Kind: "video", Model: payload.Model, Size: payload.Size, Seconds: payload.Seconds}, payload, idem, tiers)
+	var draft *Job
+	if payload.DraftJobID != "" {
+		draft, err = g.resolveDraft(r.Context(), p, payload, &tiers)
+		if err != nil {
+			writeUpstreamError(w, err)
+			return
+		}
+	}
+	job, err := describeVideo(payload, draft)
+	if err != nil {
+		apiError(w, 400, "invalid_request", err.Error())
+		return
+	}
+	if job.IsDraft && tiers.workspace == nil {
+		tiers.workspace = make(map[string]string)
+	}
+	j, fresh, err := g.reserveGeneration(r.Context(), p, job, payload, idem, tiers)
 	if strict && g.rejectUnavailableUnlimited(w, r, payload.Model, err) {
 		return
 	}
@@ -226,7 +227,11 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 	}
 	w.Header().Set("X-Request-ID", j.ID)
 	err = g.submitReserved(r.Context(), j, "/internal/jobs", tiers, strict, func(id string, trialOnly bool) any {
-		return workerInput{input: payload, TrialOnly: trialOnly, TrialPlan: tiers.trialPlan[id], ExpectedWorkspace: tiers.workspace[id]}
+		request := workerInput{input: payload, TrialOnly: trialOnly, TrialPlan: tiers.trialPlan[id], ExpectedWorkspace: tiers.workspace[id]}
+		if draft != nil {
+			request.DraftUpstreamID = draft.UpstreamID
+		}
+		return request
 	})
 	if err != nil {
 		var e *UpstreamError
@@ -312,6 +317,9 @@ func (g *gateway) submitReserved(parent context.Context, j Job, path string, tie
 	tiers.regular = slices.Clone(tiers.regular)
 	for {
 		free := slices.Contains(tiers.trial, j.AccountID)
+		if err := g.bindDraftWorkspace(ctx, j, tiers); err != nil {
+			return g.finishSubmissionFailure(j, err, false)
+		}
 		receipt, err := g.submitToWorker(ctx, j.AccountID, path, dispatch(j.AccountID, unlimitedOnly || free))
 		if err == nil {
 			save, done := context.WithTimeout(context.Background(), 5*time.Second)
@@ -410,5 +418,6 @@ func (g *gateway) refresh(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
+	g.fillVideoOutput(ctx, j, &state)
 	return g.store.Update(ctx, j.OwnerID, j.ID, state)
 }

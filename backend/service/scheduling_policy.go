@@ -41,6 +41,12 @@ func (s *Store) migrateScheduling() error {
 		"error_http_status":   "INTEGER NOT NULL DEFAULT 0",
 		"credits_used":        "REAL CHECK(credits_used >= 0)",
 		"credits_check_after": "INTEGER NOT NULL DEFAULT 0",
+		"prompt_tokens":       "INTEGER CHECK(prompt_tokens >= 0)",
+		"input_video_ms":      "INTEGER NOT NULL DEFAULT 0",
+		"video_fps":           "REAL NOT NULL DEFAULT 0",
+		"is_draft":            "INTEGER NOT NULL DEFAULT 0",
+		"job_workspace_id":    "TEXT NOT NULL DEFAULT ''",
+		"mime_type":           "TEXT NOT NULL DEFAULT ''",
 	} {
 		var count int
 		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('jobs') WHERE name=?", column).Scan(&count); err != nil {

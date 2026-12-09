@@ -280,9 +280,8 @@ func (m *mcpEngine) generationBilling(ctx context.Context, model, expectedWorksp
 		return false, toolFailure(409, "账号当前计费工作区与任务分配时不同。", false)
 	}
 	if unlimitedOnly {
-		if !trialCompatible {
-			return false, toolFailure(403, "该模型或参数不在 MCP Unlimited 范围内。", false)
-		}
+		// The provider is authoritative for model/parameter eligibility. The
+		// submission path requires use_unlim=true and never retries as paid.
 		return true, nil
 	}
 	// A local subscription note travels only with its free-only reservation.
@@ -291,7 +290,7 @@ func (m *mcpEngine) generationBilling(ctx context.Context, model, expectedWorksp
 	boundTrial := reservedTrial && trialPlan != "" && expectedWorkspace != "" && strings.EqualFold(strings.TrimSpace(info.Plan), trialPlan)
 	planChanged := trialPlan != "" && !boundTrial
 	trial := info.hasFreeAllowance() || info.subscriptionTrial.trialOnly() || (boundTrial && info.Source == "")
-	if !planChanged && trial && trialCompatible && info.trialSupports(model) {
+	if !planChanged && trial && (trialCompatible || info.MCPUnlimModels != nil) && info.trialSupports(model) {
 		return true, nil
 	}
 	if reservedTrial {
@@ -304,35 +303,111 @@ func (m *mcpEngine) generationBilling(ctx context.Context, model, expectedWorksp
 }
 
 func (m *mcpEngine) Create(ctx context.Context, _ Account, r GenerateRequest) (string, error) {
-	d, ok := sizes[r.Size]
-	seconds, err := strconv.Atoi(r.Seconds)
-	if !ok || err != nil || seconds <= 0 {
-		return "", toolFailure(400, "不支持的视频尺寸或时长。", false)
+	if err := validateNativeModel(r.Model); err != nil {
+		return "", beforeGeneration(toolFailure(400, err.Error(), false))
 	}
-	compatible := mcpTrialVideo(r.Model, r.Size, r.Seconds, r.ReferencePath != "")
+	if err := validateNativeParams(r.Params); err != nil {
+		return "", beforeGeneration(toolFailure(400, err.Error(), false))
+	}
+	if err := validateVideoMedias(r.Medias); err != nil {
+		return "", beforeGeneration(toolFailure(400, err.Error(), false))
+	}
+	params := make(map[string]any, len(r.Params)+8)
+	for key, value := range r.Params {
+		params[key] = value
+	}
+	if r.Seconds != "" {
+		seconds, err := strconv.Atoi(r.Seconds)
+		if err != nil || seconds < 1 || seconds > 3600 {
+			return "", beforeGeneration(toolFailure(400, "Invalid video duration.", false))
+		}
+		if _, exists := params["duration"]; exists {
+			return "", beforeGeneration(toolFailure(400, "seconds and duration cannot both be specified", false))
+		}
+		params["duration"] = seconds
+	}
+	if r.Size != "" {
+		d, err := videoDimensions(r.Size)
+		if err != nil {
+			return "", beforeGeneration(toolFailure(400, err.Error(), false))
+		}
+		if _, exists := params["resolution"]; exists {
+			return "", beforeGeneration(toolFailure(400, "size and resolution cannot both be specified", false))
+		}
+		if _, exists := params["aspect_ratio"]; exists {
+			return "", beforeGeneration(toolFailure(400, "size and aspect_ratio cannot both be specified", false))
+		}
+		params["aspect_ratio"], params["resolution"] = d.ratio, d.resolution
+	}
+	hasMedia := r.ReferencePath != "" || len(r.Medias) > 0
+	compatible := mcpTrialVideoRequest(r.Model, r.Size, r.Seconds, r.ReferencePath != "", r.Params, r.Medias, r.DraftJobID)
 	trialOnly, err := m.generationBilling(ctx, r.Model, r.ExpectedWorkspace, r.TrialPlan, r.TrialOnly, compatible, r.UnlimitedOnly)
 	if err != nil {
 		return "", beforeGeneration(err)
 	}
-	params := map[string]any{"model": r.Model, "prompt": r.Prompt, "duration": seconds, "aspect_ratio": d.ratio, "resolution": d.resolution, "count": 1, "use_unlim": trialOnly}
-	switch r.Model {
-	case "seedance_2_0":
-		params["mode"] = "std"
-	case "seedance_2_5":
-		params["mode"] = "t2v"
-		params["generate_audio"] = true
-		params["bitrate_mode"] = "standard"
+	params["model"], params["count"], params["use_unlim"] = r.Model, 1, trialOnly
+	if r.Prompt != "" {
+		params["prompt"] = r.Prompt
 	}
-
+	if r.DraftJobID != "" {
+		if !upstreamJobID.MatchString(r.DraftJobID) {
+			return "", beforeGeneration(toolFailure(400, "Invalid resolved draft job ID.", false))
+		}
+		params["draft_job_id"] = r.DraftJobID
+	}
+	if legacyVideoDefaults(r.Model, r.Params, r.Medias, r.DraftJobID) {
+		if _, exists := params["mode"]; !exists {
+			switch r.Model {
+			case "seedance_2_0":
+				params["mode"] = "std"
+			case "seedance_2_5":
+				params["mode"] = "t2v"
+				if hasMedia {
+					params["mode"] = "omni_reference"
+				}
+			}
+		}
+		if r.Model == "seedance_2_5" {
+			if _, exists := params["generate_audio"]; !exists {
+				params["generate_audio"] = true
+			}
+			if _, exists := params["bitrate_mode"]; !exists {
+				params["bitrate_mode"] = "standard"
+			}
+		}
+	}
+	if r.Model == "seedance_2_5" && hasMedia && r.DraftJobID == "" {
+		if _, explicit := params["mode"]; !explicit {
+			params["mode"] = "omni_reference"
+		}
+	}
+	if r.Model == "seedance_2_5" && params["draft"] == true && params["resolution"] == nil {
+		params["resolution"] = "480p"
+	}
+	mode, _ := params["mode"].(string)
+	if (r.Model == "seedance_2_5" && mode == "video_edit") || r.DraftJobID != "" {
+		delete(params, "duration")
+	}
+	if (r.Model == "seedance_2_5" && (mode == "video_edit" || mode == "video_extension")) || r.DraftJobID != "" {
+		delete(params, "aspect_ratio")
+	}
+	medias := make([]map[string]string, 0, len(r.Medias)+boolInt(r.ReferencePath != ""))
 	if r.ReferencePath != "" {
 		media, err := m.upload(ctx, r.ReferencePath)
 		if err != nil {
-			return "", err
+			return "", beforeGeneration(err)
 		}
-		params["medias"] = []map[string]string{{"role": "start_image", "value": media}}
-		if r.Model == "seedance_2_5" {
-			params["mode"] = "omni_reference"
+		medias = append(medias, map[string]string{"role": "start_image", "value": media})
+	}
+	for _, ref := range r.Medias {
+		media, err := m.uploadMedia(ctx, ref.Data)
+		if err != nil {
+			return "", beforeGeneration(err)
 		}
+		medias = append(medias, map[string]string{"role": ref.Role, "value": media})
+	}
+	if len(medias) > 0 {
+		params["medias"] = medias
 	}
 	return m.submitGeneration(ctx, "generate_video", params, trialOnly)
 }
@@ -398,11 +473,22 @@ func (m *mcpEngine) Get(ctx context.Context, _ Account, id string) (JobState, er
 		if raw == "" {
 			raw = result.text("rawUrl", "raw_url", "url")
 		}
+		// EXR renders are ZIP frame sequences. rawUrl can still name the
+		// unprocessed input, so a valid explicit EXR result takes precedence.
+		typ := ""
+		if exr := result.text("exrUrl", "exr_url"); exr != "" {
+			if u, err := url.Parse(exr); err == nil && validMediaURL(u) {
+				raw, typ = exr, "application/zip"
+			}
+		}
 		u, err := url.Parse(raw)
 		if err != nil || !validMediaURL(u) {
 			return JobState{}, toolFailure(502, "Higgsfield MCP 尚未提供有效的下载地址。", false)
 		}
-		return JobState{Status: "completed", Progress: 100, ResultURL: raw, CreditsUsed: payment}, nil
+		if typ == "" {
+			typ = videoResultMIME(result, u)
+		}
+		return JobState{Status: "completed", Progress: 100, ResultURL: raw, MIMEType: typ, CreditsUsed: payment, VideoOutput: readVideoOutput(result)}, nil
 	case "failed", "error", "canceled", "cancelled", "nsfw", "ip_detected", "moderated", "rejected":
 		return JobState{Status: "failed", Error: "Higgsfield MCP 未完成该生成任务。", CreditsUsed: payment}, nil
 	}

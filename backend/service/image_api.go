@@ -8,26 +8,100 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
 
 type imageFields struct {
-	Model             string `json:"model"`
-	Prompt            string `json:"prompt"`
-	Size              string `json:"size"`
-	Quality           string `json:"quality"`
-	Background        string `json:"background"`
-	N                 *int   `json:"n"`
-	ResponseFormat    string `json:"response_format"`
-	OutputFormat      string `json:"output_format"`
-	OutputCompression *int   `json:"output_compression"`
-	Stream            bool   `json:"stream"`
-	PartialImages     int    `json:"partial_images"`
-	User              string `json:"user"`
+	Model             string         `json:"model"`
+	Prompt            string         `json:"prompt"`
+	Size              string         `json:"size"`
+	NativeSize        bool           `json:"-"`
+	Quality           string         `json:"quality"`
+	Background        string         `json:"background"`
+	N                 *int           `json:"n"`
+	ResponseFormat    string         `json:"response_format"`
+	OutputFormat      string         `json:"output_format"`
+	OutputCompression *int           `json:"output_compression"`
+	Stream            bool           `json:"stream"`
+	PartialImages     int            `json:"partial_images"`
+	User              string         `json:"user"`
+	Params            map[string]any `json:"params,omitempty"`
+	Medias            []VideoMedia   `json:"medias,omitempty"`
+}
+
+// Top-level output options keep the OpenAI response contract. A model's native
+// output_format can be supplied separately inside params without changing it.
+func parseImageFields(fields map[string]any) (imageFields, error) {
+	var f imageFields
+	fields = maps.Clone(fields)
+	if native, ok := fields["params"].(map[string]any); ok {
+		_, f.NativeSize = native["size"]
+	}
+	response := make(map[string]any)
+	for _, key := range []string{"n", "response_format", "output_format", "output_compression", "stream", "partial_images", "user"} {
+		if value, ok := fields[key]; ok {
+			response[key] = value
+			delete(fields, key)
+		}
+	}
+	raw, err := json.Marshal(response)
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return f, errors.New("Invalid image response option type.")
+	}
+	params, err := mergeNativeParams(fields)
+	if err != nil {
+		return f, err
+	}
+	_, explicitSize := params["size"]
+	for key, dest := range map[string]*string{"model": &f.Model, "prompt": &f.Prompt, "size": &f.Size} {
+		if value, found := params[key]; found {
+			text, ok := value.(string)
+			if !ok {
+				return f, fmt.Errorf("%s must be a string.", key)
+			}
+			*dest = text
+			delete(params, key)
+		}
+	}
+	_, legacy := imageModels[f.Model]
+	if f.Model != "" && !legacy && explicitSize {
+		f.NativeSize = true
+	}
+	if legacy || f.Model == "" {
+		for key, dest := range map[string]*string{"quality": &f.Quality, "background": &f.Background} {
+			if value, found := params[key]; found {
+				text, ok := value.(string)
+				if !ok {
+					return f, fmt.Errorf("%s must be a string for this model.", key)
+				}
+				*dest = text
+				delete(params, key)
+			}
+		}
+	}
+	if value, found := params["medias"]; found {
+		f.Medias, err = parseNativeMedias(value)
+		if err != nil {
+			return f, err
+		}
+		delete(params, "medias")
+	}
+	for _, key := range []string{"stream", "partial_images", "response_format"} {
+		if _, found := params[key]; found {
+			return f, fmt.Errorf("%s must be a top-level response option.", key)
+		}
+	}
+	if len(params) != 0 {
+		f.Params = params
+	}
+	return f, validateNativeParams(params)
 }
 
 type imageOutput struct {
@@ -43,6 +117,13 @@ func (f imageFields) output() (imageOutput, error) {
 	}
 	if o.format == "" {
 		o.format = "png"
+		_, legacy := imageModels[f.Model]
+		if _, explicit := f.Params["output_format"]; explicit || (f.Model != "" && !legacy) {
+			o.format = "native"
+		}
+	}
+	if requested, ok := f.Params["output_format"].(string); ok && (requested == "svg" || requested == "gif") && f.OutputFormat != "" {
+		return o, errors.New("For native GIF/SVG output, omit top-level output_format to preserve the original artifact.")
 	}
 	switch {
 	case f.N != nil && *f.N != 1:
@@ -51,7 +132,7 @@ func (f imageFields) output() (imageOutput, error) {
 		return o, errors.New("Only non-streaming image responses are supported.")
 	case o.response != "b64_json" && o.response != "url":
 		return o, errors.New("response_format must be b64_json or url.")
-	case o.format != "png" && o.format != "jpeg":
+	case o.format != "png" && o.format != "jpeg" && o.format != "native":
 		return o, errors.New("output_format must be png or jpeg.")
 	}
 	if f.OutputCompression != nil {
@@ -68,13 +149,14 @@ var imageValidationSlots = make(chan struct{}, 2)
 // Multipart fields use the same types and validation as JSON generation requests.
 func readImageEdit(w http.ResponseWriter, r *http.Request) (imageFields, []byte, error) {
 	var f imageFields
-	r.Body = http.MaxBytesReader(w, r.Body, maxImage+(128<<10))
+	r.Body = http.MaxBytesReader(w, r.Body, maxMediaRequest)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		return f, nil, errors.New("Image edits require multipart/form-data.")
 	}
 	fields := make(map[string]any)
-	var ref []byte
+	var uploaded []VideoMedia
+	var total, textBytes int
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -84,75 +166,117 @@ func readImageEdit(w http.ResponseWriter, r *http.Request) (imageFields, []byte,
 			return f, nil, errors.New("Invalid or oversized multipart request.")
 		}
 		name := part.FormName()
-		if name == "image" || name == "image[]" {
-			if ref != nil || part.FileName() == "" {
-				return f, nil, errors.New("Upload exactly one image file using image or image[].")
+		if len(name) == 0 || len(name) > maxNativeKeyBytes {
+			return f, nil, errors.New("Image edit field names must contain 1–256 bytes.")
+		}
+		if part.FileName() != "" {
+			role := strings.TrimSuffix(name, "[]")
+			if !mediaRole.MatchString(role) || role == "params" || role == "medias" {
+				return f, nil, errors.New("Use a valid media role as the file field name.")
 			}
-			ref, err = io.ReadAll(io.LimitReader(part, maxImage+1))
-			if err != nil || len(ref) == 0 || len(ref) > maxImage {
-				return f, nil, errors.New("Upload a nonempty image of at most 10 MiB.")
+			data, err := io.ReadAll(io.LimitReader(part, maxMediaFile+1))
+			total += len(data)
+			if err != nil || len(data) == 0 || len(data) > maxMediaFile || total > maxMediaTotal || len(uploaded) >= maxMediaCount {
+				return f, nil, errors.New("Media exceed the file, count, or total size limit.")
 			}
+			uploaded = append(uploaded, VideoMedia{Role: role, Data: data})
 			continue
 		}
-		if _, seen := fields[name]; seen || part.FileName() != "" {
-			return f, nil, errors.New("Duplicate or unsupported image edit field.")
+		if _, seen := fields[name]; seen {
+			return f, nil, errors.New("Duplicate image edit field.")
+		}
+		if len(fields) >= maxNativeFormFields {
+			return f, nil, errors.New("Too many image edit fields.")
 		}
 		raw, err := io.ReadAll(io.LimitReader(part, 128<<10))
-		if err != nil || len(raw) >= 128<<10 {
+		textBytes += len(raw)
+		if err != nil || len(raw) >= 128<<10 || textBytes > maxNativeFormText {
 			return f, nil, errors.New("Image edit field is too large.")
 		}
 		v := string(raw)
 		switch name {
 		case "model", "prompt", "size", "quality", "background", "output_format", "response_format", "user":
 			fields[name] = v
-		case "n", "output_compression", "partial_images":
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return f, nil, fmt.Errorf("%s must be an integer.", name)
-			}
-			fields[name] = n
-		case "stream":
-			if v != "true" && v != "false" {
-				return f, nil, errors.New("stream must be true or false.")
-			}
-			fields[name] = v == "true"
+		case "params":
+			fields[name], err = decodeNativeJSON(strings.NewReader(v))
 		default:
-			return f, nil, errors.New("Unsupported image edit field.")
+			fields[name], err = parseNativeFormField(v)
+		}
+		if err != nil {
+			return f, nil, err
 		}
 	}
-	if ref == nil {
-		return f, nil, errors.New("An image file is required for edits.")
+	f, err = parseImageFields(fields)
+	if err != nil {
+		return f, nil, err
 	}
-	if _, _, err := imageConfig(bytes.NewReader(ref)); err != nil {
-		return f, nil, errors.New("Upload a valid PNG, JPEG, or WebP image within the supported dimensions.")
+	// Preserve the original single-image payload and idempotency digest.
+	// Native multi-reference requests retain the submitted file order.
+	if len(f.Medias) == 0 && len(uploaded) == 1 && uploaded[0].Role == "image" && len(uploaded[0].Data) <= maxImage && imageSuffix(uploaded[0].Data) != "" {
+		return f, uploaded[0].Data, nil
 	}
-	// A valid header can precede a truncated payload. Check the entire
-	// reference before reserving an account or contacting the upload tool.
+	f.Medias = append(f.Medias, uploaded...)
+	if len(f.Medias) == 0 {
+		return f, nil, errors.New("A media file is required for edits.")
+	}
+	return f, nil, nil
+}
+
+// Check complete rasters before reserving or uploading. JSON media references
+// and multipart references share the same decoding and memory bounds.
+func validateImageReferences(r *http.Request, reference []byte, medias []VideoMedia) error {
+	refs := append([]VideoMedia(nil), medias...)
+	if len(reference) != 0 {
+		refs = append(refs, VideoMedia{Role: "image", Data: reference})
+	}
+	if err := validateVideoMedias(refs); err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		return nil
+	}
 	select {
 	case imageValidationSlots <- struct{}{}:
 		defer func() { <-imageValidationSlots }()
 	case <-r.Context().Done():
-		return f, nil, r.Context().Err()
+		return r.Context().Err()
 	}
-	if _, _, err := image.Decode(bytes.NewReader(ref)); err != nil {
-		return f, nil, errors.New("The reference image could not be decoded.")
+	if len(reference) != 0 {
+		if _, _, err := imageConfig(bytes.NewReader(reference)); err != nil {
+			return errors.New("Upload a valid PNG, JPEG, or WebP image within the supported dimensions.")
+		}
+		if _, _, err := image.Decode(bytes.NewReader(reference)); err != nil {
+			return errors.New("The reference image could not be decoded.")
+		}
 	}
-	raw, err := json.Marshal(fields)
-	if err == nil {
-		err = json.Unmarshal(raw, &f)
+	for _, ref := range medias {
+		info, err := mediaMetadata(ref.Data)
+		if err != nil {
+			return err
+		}
+		if info.Kind == "image" {
+			if _, err := imageAssetType(bytes.NewReader(ref.Data)); err != nil {
+				return errors.New("The reference image could not be decoded.")
+			}
+		}
 	}
-	return f, ref, err
+	return nil
 }
 
 func (g *gateway) createImage(w http.ResponseWriter, r *http.Request, p project) {
-	var f imageFields
 	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || ct != "application/json" {
 		apiError(w, 400, "invalid_request_error", "Image generations require application/json.")
 		return
 	}
-	if err := decodeJSON(http.MaxBytesReader(w, r.Body, 128<<10), &f); err != nil {
-		apiError(w, 400, "invalid_request_error", "Invalid image generation JSON or unsupported field.")
+	fields, err := decodeNativeJSON(http.MaxBytesReader(w, r.Body, maxMediaRequest))
+	if err != nil {
+		apiError(w, 400, "invalid_request_error", "Invalid or oversized image generation JSON.")
+		return
+	}
+	f, err := parseImageFields(fields)
+	if err != nil {
+		apiError(w, 400, "invalid_request_error", err.Error())
 		return
 	}
 	g.respondImage(w, r, p, f, nil)
@@ -178,8 +302,12 @@ func (g *gateway) respondImage(w http.ResponseWriter, r *http.Request, p project
 		apiError(w, 400, "invalid_request_error", err.Error())
 		return
 	}
-	in := imageInput{Model: f.Model, Prompt: f.Prompt, Size: f.Size, Quality: f.Quality, Background: f.Background, Reference: ref, UnlimitedOnly: strict}
+	in := imageInput{Model: f.Model, Prompt: f.Prompt, Size: f.Size, NativeSize: f.NativeSize, Quality: f.Quality, Background: f.Background, Reference: ref, Medias: f.Medias, Params: f.Params, UnlimitedOnly: strict}
 	if err := in.validate(); err != nil {
+		apiError(w, 400, "invalid_request_error", err.Error())
+		return
+	}
+	if err := validateImageReferences(r, ref, in.Medias); err != nil {
 		apiError(w, 400, "invalid_request_error", err.Error())
 		return
 	}

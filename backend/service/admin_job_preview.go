@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -115,7 +114,11 @@ func (g *gateway) previewJob(w http.ResponseWriter, r *http.Request, j Job, thum
 		if a.Status == "ready" {
 			return g.storeResponse(ctx, a, method, byteRange)
 		}
-		return g.fetchCompletedAsset(ctx, j, method, byteRange)
+		resp, refreshed, err := g.fetchCompletedAssetJob(ctx, j, method, byteRange)
+		if err == nil {
+			j = refreshed
+		}
+		return resp, err
 	}
 	switch j.Kind {
 	case "image":
@@ -149,7 +152,7 @@ func (g *gateway) previewJob(w http.ResponseWriter, r *http.Request, j Job, thum
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute))
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(preview.data))
 	case "video":
-		if err := previewVideo(w, r, j.ID, download, open); err != nil {
+		if err := previewVideo(w, r, &j, download, open); err != nil {
 			apiError(w, 502, "preview_unavailable", "无法读取视频成品。")
 		}
 	default:
@@ -172,16 +175,17 @@ func readPreviewImage(ctx context.Context, open openPreview, small bool) (imageP
 	if err != nil || len(data) > maxImageDownload || (resp.ContentLength > 0 && int64(len(data)) != resp.ContentLength) {
 		return imagePreview{}, errInvalidPreview
 	}
-	cfg, format, err := imageConfig(bytes.NewReader(data))
+	if !small {
+		typ, err := imageAssetType(bytes.NewReader(data))
+		return imagePreview{data, typ}, err
+	}
+	cfg, _, err := imageConfig(bytes.NewReader(data))
 	if err != nil {
 		return imagePreview{}, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return imagePreview{}, err
-	}
-	if !small {
-		return imagePreview{data, "image/" + format}, nil
 	}
 	long := max(160, cfg.Width, cfg.Height)
 	dst := image.NewNRGBA(image.Rect(0, 0, max(1, cfg.Width*160/long), max(1, cfg.Height*160/long)))
@@ -194,7 +198,9 @@ func readPreviewImage(ctx context.Context, open openPreview, small bool) (imageP
 }
 
 func setPreviewDisposition(w http.ResponseWriter, id, typ string, download bool) {
-	if !download {
+	setImageDownloadSafety(w, typ, id)
+	setVideoDownloadSafety(w, typ, id)
+	if !download || typ == "application/zip" {
 		return
 	}
 	if !identifier.MatchString(id) {
@@ -203,22 +209,15 @@ func setPreviewDisposition(w http.ResponseWriter, id, typ string, download bool)
 	ext := strings.TrimPrefix(strings.TrimPrefix(typ, "image/"), "video/")
 	if ext == "jpeg" {
 		ext = "jpg"
+	} else if ext == "svg+xml" {
+		ext = "svg"
+	} else if suffix := videoAssetExtension(typ); suffix != "" {
+		ext = strings.TrimPrefix(suffix, ".")
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": id + "." + ext}))
 }
 
-func sniffPreviewVideo(header []byte) string {
-	typ := http.DetectContentType(header)
-	if len(header) >= 12 && bytes.Equal(header[4:8], []byte("ftyp")) {
-		return "video/mp4"
-	}
-	if typ == "video/webm" || typ == "video/mp4" {
-		return typ
-	}
-	return ""
-}
-
-func previewVideo(w http.ResponseWriter, r *http.Request, id string, download bool, open openPreview) error {
+func previewVideo(w http.ResponseWriter, r *http.Request, j *Job, download bool, open openPreview) error {
 	window := r.Header.Get("Range")
 	resp, err := open(r.Context(), r.Method, window)
 	if err != nil {
@@ -255,19 +254,11 @@ func previewVideo(w http.ResponseWriter, r *http.Request, id string, download bo
 	default:
 		return errInvalidPreview
 	}
-	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if typ != "" && typ != "application/octet-stream" && typ != "video/mp4" && typ != "video/webm" {
-		return errInvalidPreview
+	typ, err := videoResponseMIME(resp, r.Method, j.MIMEType)
+	if err != nil {
+		return err
 	}
-	if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
-		reader := bufio.NewReader(resp.Body)
-		head, err := reader.Peek(512)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		typ = sniffPreviewVideo(head)
-		resp.Body = io.NopCloser(reader)
-	} else if typ == "" || typ == "application/octet-stream" {
+	if typ == "" {
 		// A range from the middle or a HEAD cannot be sniffed directly.
 		head, err := open(r.Context(), http.MethodGet, "bytes=0-511")
 		if err != nil {
@@ -281,10 +272,10 @@ func previewVideo(w http.ResponseWriter, r *http.Request, id string, download bo
 		if err != nil {
 			return err
 		}
-		typ = sniffPreviewVideo(b)
-	}
-	if typ != "video/mp4" && typ != "video/webm" {
-		return errInvalidPreview
+		typ, err = videoAssetMIME(b, j.MIMEType)
+		if err != nil {
+			return err
+		}
 	}
 	if resp.ContentLength >= 0 {
 		safe.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
@@ -293,7 +284,7 @@ func previewVideo(w http.ResponseWriter, r *http.Request, id string, download bo
 		safe.Set("Accept-Ranges", "bytes")
 	}
 	resp.Header = safe
-	setPreviewDisposition(w, id, typ, download)
+	setPreviewDisposition(w, j.ID, typ, download)
 	if resp.ContentLength < 0 && r.Method == http.MethodGet {
 		// Unknown-length transfers still have a hard cap and abort on overflow.
 		w.Header().Set("Content-Type", typ)

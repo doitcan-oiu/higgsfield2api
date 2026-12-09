@@ -2,11 +2,12 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
 
-// Public model IDs map to the model names accepted by the hosted MCP tool.
+// Legacy aliases remain stable; other valid model IDs pass through to MCP.
 var imageModels = map[string]string{
 	"gpt-image-2":     "gpt_image_2",
 	"gpt_image_2":     "gpt_image_2",
@@ -20,13 +21,16 @@ var imageAspectRatios = map[string]string{
 }
 
 type imageInput struct {
-	Model         string `json:"model"`
-	Prompt        string `json:"prompt"`
-	Size          string `json:"size"`
-	Quality       string `json:"quality"`
-	Background    string `json:"background"`
-	Reference     []byte `json:"reference,omitempty"`
-	UnlimitedOnly bool   `json:"unlimited_only,omitempty"`
+	Model         string         `json:"model"`
+	Prompt        string         `json:"prompt"`
+	Size          string         `json:"size"`
+	NativeSize    bool           `json:"native_size,omitempty"`
+	Quality       string         `json:"quality"`
+	Background    string         `json:"background"`
+	Reference     []byte         `json:"reference,omitempty"`
+	Medias        []VideoMedia   `json:"medias,omitempty"`
+	Params        map[string]any `json:"params,omitempty"`
+	UnlimitedOnly bool           `json:"unlimited_only,omitempty"`
 }
 
 type imageWorkerInput struct {
@@ -40,48 +44,83 @@ func (p *imageInput) validate() error {
 	if p.Model == "" {
 		p.Model = "gpt_image_2"
 	}
-	canonical, ok := imageModels[p.Model]
-	if !ok {
-		return errors.New("Unknown image model. See GET /v1/models.")
+	canonical, legacy := imageModels[p.Model]
+	if legacy {
+		p.Model = canonical
 	}
-	p.Model = canonical
-	if strings.TrimSpace(p.Prompt) == "" || !utf8.ValidString(p.Prompt) || utf8.RuneCountInString(p.Prompt) > 32000 || strings.ContainsRune(p.Prompt, 0) {
-		return errors.New("prompt must contain 1–32000 characters.")
+	if err := validateNativeModel(p.Model); err != nil {
+		return err
 	}
-	if p.Size == "" {
+	if !utf8.ValidString(p.Prompt) || utf8.RuneCountInString(p.Prompt) > 32000 || strings.ContainsRune(p.Prompt, 0) || (legacy && strings.TrimSpace(p.Prompt) == "") {
+		return errors.New("prompt must be valid text of at most 32000 characters and is required for the default image models.")
+	}
+	if p.Size == "" && !p.NativeSize {
 		p.Size = "auto"
 	}
-	if _, ok := imageAspectRatios[p.Size]; !ok {
-		return errors.New("size must be auto, 1024x1024, 1536x1024, or 1024x1536.")
+	if !utf8.ValidString(p.Size) || len(p.Size) > 160 || strings.ContainsRune(p.Size, 0) {
+		return errors.New("size must be a valid string up to 160 bytes.")
 	}
 	if p.Background == "" {
 		p.Background = "auto"
 	}
-	if p.Background != "auto" {
-		return errors.New("Only background=auto is supported.")
-	}
 	if p.Quality == "" {
 		p.Quality = "auto"
 	}
-	if p.Model == "gpt_image_2" {
-		switch p.Quality {
-		case "auto", "low", "medium", "high":
-		default:
-			return errors.New("quality must be auto, low, medium, or high for GPT Image 2.")
+	for key, value := range map[string]string{"quality": p.Quality, "background": p.Background} {
+		if !utf8.ValidString(value) || len(value) > 160 || strings.ContainsRune(value, 0) {
+			return fmt.Errorf("%s must be a valid string up to 160 bytes.", key)
 		}
-	} else if p.Quality != "auto" {
-		return errors.New("Nano Banana models accept quality=auto.")
 	}
 	if len(p.Reference) > maxImage || (len(p.Reference) != 0 && imageSuffix(p.Reference) == "") {
 		return errors.New("The reference must be a PNG, JPEG, or WebP image up to 10 MiB.")
 	}
+	refs := append([]VideoMedia(nil), p.Medias...)
+	if len(p.Reference) != 0 {
+		refs = append(refs, VideoMedia{Role: "image", Data: p.Reference})
+	}
+	if err := validateVideoMedias(refs); err != nil {
+		return err
+	}
+	if err := validateNativeParams(p.Params); err != nil {
+		return err
+	}
+	if legacy {
+		if _, ok := p.Params["quality"]; ok {
+			return errors.New("quality must use its dedicated request field")
+		}
+		if _, ok := p.Params["background"]; ok {
+			return errors.New("background must use its dedicated request field")
+		}
+	}
+	if _, explicit := p.Params["aspect_ratio"]; explicit && legacy && !p.NativeSize && p.Size != "auto" {
+		return errors.New("size and aspect_ratio cannot both be specified.")
+	}
 	return nil
 }
 
-// These text-to-image combinations fall within the published 72-hour MCP
-// offer. The worker still checks live entitlement before submitting.
+// OpenAI pixel sizes are delivery transforms. Native model sizes instead stay
+// in the generation payload; the gateway preserves their returned dimensions.
+func (p imageInput) responseSize() string {
+	if _, legacy := imageModels[p.Model]; !legacy || p.NativeSize {
+		return "auto"
+	}
+	if _, ok := imageAspectRatios[p.Size]; ok {
+		return p.Size
+	}
+	return "auto"
+}
+
+// Preserve the legacy trial combinations. Native requests defer eligibility to
+// the live entitlement and upstream unlimited-only generation decision.
 func mcpTrialImage(p imageInput) bool {
-	if len(p.Reference) != 0 {
+	_, legacy := imageModels[p.Model]
+	if !legacy || p.NativeSize || len(p.Medias) != 0 || len(p.Params) != 0 {
+		return true
+	}
+	if len(p.Reference) != 0 || (p.Background != "" && p.Background != "auto") {
+		return false
+	}
+	if _, ok := imageAspectRatios[p.Size]; !ok {
 		return false
 	}
 	switch p.Model {

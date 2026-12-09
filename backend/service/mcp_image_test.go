@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -37,6 +38,34 @@ func TestNativeMCPImageWorker(t *testing.T) {
 	state, err := worker.status(ctx, reply.ID)
 	if err != nil || state.Status != "completed" || state.ResultURL != "https://media.higgsfield.ai/generation.png" {
 		t.Fatalf("image status: %+v %v", state, err)
+	}
+}
+
+func TestNativeImageWorkerPreservesIntegerSeed(t *testing.T) {
+	e, f := mcpFixture(t, "Plus", "object")
+	f.answers["generate_image"] = []string{`{"job_id":"native-image"}`}
+	f.onCall = func(name string, args map[string]any) {
+		if name != "generate_image" {
+			return
+		}
+		params := args["params"].(map[string]any)
+		seed, ok := params["seed"].(json.Number)
+		if !ok || seed.String() != "9007199254740993" {
+			t.Errorf("seed changed across worker transport: %#v", params["seed"])
+		}
+		quality, ok := params["quality"].(json.Number)
+		if !ok || quality.String() != "95" {
+			t.Errorf("native quality changed: %#v", params["quality"])
+		}
+	}
+	account := Account{ID: "a"}
+	server := httptest.NewServer(newWorkerHandler(e, account, "internal-token", &workerAccounts{auth: e.auth, provider: e}))
+	defer server.Close()
+	worker := remote{account: account.ID, address: server.URL, token: "internal-token", client: workerClient()}
+	var reply struct{ ID string }
+	in := imageWorkerInput{imageInput: imageInput{Model: "native_image_model", Params: map[string]any{"seed": json.Number("9007199254740993"), "quality": 95}}}
+	if err := worker.call(context.Background(), "POST", "/internal/images", in, &reply); err != nil || reply.ID != "native-image" {
+		t.Fatalf("native image worker: id=%q err=%v", reply.ID, err)
 	}
 }
 
@@ -130,8 +159,8 @@ func TestNativeMCPImageEditUpload(t *testing.T) {
 
 func TestImageInputContract(t *testing.T) {
 	for _, p := range []imageInput{
-		{Prompt: "lake", Model: "missing"}, {Model: "nano_banana_2", Prompt: "lake", Quality: "high"},
-		{Prompt: "lake", Size: "104x104"}, {Prompt: "lake", Background: "transparent"},
+		{Prompt: "lake", Model: "bad model"}, {Prompt: "lake", Params: map[string]any{"use_unlim": true}},
+		{Prompt: "lake", Size: "bad\x00size"}, {Prompt: "lake", Params: map[string]any{"count": 2}},
 		{Prompt: "lake", Reference: []byte("not an image")}, {Prompt: "   "},
 	} {
 		if p.validate() == nil {

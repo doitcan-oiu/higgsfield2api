@@ -92,8 +92,15 @@ func (m *mcpEngine) uploadImage(ctx context.Context, data []byte) (string, error
 	if len(data) > maxImage || suffix == "" {
 		return "", toolFailure(400, "参考图的大小或类型无效。", false)
 	}
-	mime := http.DetectContentType(data)
-	o, err := m.invoke(ctx, "media_upload", map[string]any{"files": []map[string]string{{"filename": "reference" + suffix, "content_type": mime}}}, false)
+	return m.uploadMedia(ctx, data)
+}
+
+func (m *mcpEngine) uploadMedia(ctx context.Context, data []byte) (string, error) {
+	info, err := mediaMetadata(data)
+	if err != nil {
+		return "", toolFailure(400, err.Error(), false)
+	}
+	o, err := m.invoke(ctx, "media_upload", map[string]any{"files": []map[string]string{{"filename": "reference" + info.Suffix, "content_type": info.MIME}}}, false)
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +115,7 @@ func (m *mcpEngine) uploadImage(ctx context.Context, data []byte) (string, error
 	if err != nil {
 		return "", toolFailure(502, "无法创建参考图上传请求。", false)
 	}
-	req.Header.Set("Content-Type", mime)
+	req.Header.Set("Content-Type", info.MIME)
 	req.Header.Set("User-Agent", "")
 	client, err := m.uploadClient(uploadCtx)
 	if err != nil {
@@ -126,9 +133,15 @@ func (m *mcpEngine) uploadImage(ctx context.Context, data []byte) (string, error
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return "", toolFailure(502, "Higgsfield MCP 存储端拒绝了参考图。", false)
 	}
-	_, err = m.invoke(ctx, "media_confirm", map[string]any{"type": "image", "media_ids": []string{id}}, false)
+	confirmation, err := m.invoke(ctx, "media_confirm", map[string]any{"type": info.Kind, "media_ids": []string{id}}, false)
 	if err != nil {
 		return "", err
+	}
+	if rows := confirmation.records("results"); len(rows) > 0 {
+		row := rows[0]
+		if len(rows) != 1 || (row.text("media_id") != "" && row.text("media_id") != id) || (row.text("status") != "" && row.text("status") != "uploaded") {
+			return "", toolFailure(502, "Higgsfield MCP 未确认本次素材上传。", false)
+		}
 	}
 	return id, nil
 }

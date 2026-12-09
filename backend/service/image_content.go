@@ -52,7 +52,7 @@ func (g *gateway) imageContent(w http.ResponseWriter, r *http.Request) {
 	comp, compErr := strconv.Atoi(query.Get("compression"))
 	o := imageOutput{response: "url", format: query.Get("format"), compression: comp}
 	allowed := false
-	if expErr == nil && exp > time.Now().Unix() && sigErr == nil && len(sig) == sha256.Size && compErr == nil && comp >= 0 && comp <= 100 && (o.format == "png" || o.format == "jpeg") {
+	if expErr == nil && exp > time.Now().Unix() && sigErr == nil && len(sig) == sha256.Size && compErr == nil && comp >= 0 && comp <= 100 && (o.format == "png" || o.format == "jpeg" || o.format == "native") {
 		for key, p := range g.projects {
 			if p.ID == owner && hmac.Equal(sig, imageSignature(key, owner, id, o, exp)) {
 				allowed = true
@@ -188,8 +188,13 @@ func (g *gateway) writeImageAsset(w http.ResponseWriter, r *http.Request, j Job,
 		return
 	}
 	b, err := g.downloadImage(r, j)
+	typ := "image/" + o.format
 	if err == nil {
-		b, err = formatImage(b, j.Size, o)
+		if o.format == "native" {
+			typ, err = imageAssetType(bytes.NewReader(b))
+		} else {
+			b, err = formatImage(b, j.Size, o)
+		}
 	}
 	if errors.Is(err, errMediaPending) || errors.Is(err, errMediaRetrying) {
 		archiveResponseError(w, err)
@@ -206,7 +211,11 @@ func (g *gateway) writeImageAsset(w http.ResponseWriter, r *http.Request, j Job,
 	if o.response == "b64_json" {
 		w.Header().Set("Content-Type", "application/json")
 		// Stream the base64 payload to avoid allocating a second full-size JSON body.
-		if _, err := fmt.Fprintf(w, `{"created":%d,"data":[{"b64_json":"`, j.CreatedAt); err != nil {
+		metadata := ""
+		if o.format == "native" {
+			metadata = fmt.Sprintf(`"mime_type":%q,`, typ)
+		}
+		if _, err := fmt.Fprintf(w, `{"created":%d,"data":[{%s"b64_json":"`, j.CreatedAt, metadata); err != nil {
 			return
 		}
 		enc := base64.NewEncoder(base64.StdEncoding, w)
@@ -219,7 +228,8 @@ func (g *gateway) writeImageAsset(w http.ResponseWriter, r *http.Request, j Job,
 		_, _ = io.WriteString(w, `"}]}`)
 		return
 	}
-	w.Header().Set("Content-Type", "image/"+o.format)
+	setImageDownloadSafety(w, typ, j.ID)
+	w.Header().Set("Content-Type", typ)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(b)

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"image"
 	"io"
 	"log"
 	"net/http"
@@ -275,27 +273,34 @@ func (g *gateway) copyLeasedMedia(parent context.Context, l mediaLease) {
 // Read from Higgsfield only in the gateway, refreshing an expired CDN grant
 // via the original job/account. Response bodies stay entirely out of SQLite.
 func (g *gateway) fetchCompletedAsset(ctx context.Context, j Job, method, byteRange string) (*http.Response, error) {
+	resp, _, err := g.fetchCompletedAssetJob(ctx, j, method, byteRange)
+	return resp, err
+}
+
+// Keep refreshed URL and artifact provenance together for download validation.
+func (g *gateway) fetchCompletedAssetJob(ctx context.Context, j Job, method, byteRange string) (*http.Response, Job, error) {
 	resp, err := g.fetchAsset(ctx, method, j.ResultURL, byteRange)
 	if err != nil {
-		return nil, err
+		return nil, j, err
 	}
 	switch resp.StatusCode {
 	case 401, 403, 404, 410:
 		resp.Body.Close()
 		if err := g.refresh(ctx, j); err != nil {
-			return nil, err
+			return nil, j, err
 		}
 		j, err = g.store.Get(ctx, j.OwnerID, j.ID)
 		if err != nil {
-			return nil, err
+			return nil, j, err
 		}
-		return g.fetchAsset(ctx, method, j.ResultURL, byteRange)
+		resp, err = g.fetchAsset(ctx, method, j.ResultURL, byteRange)
+		return resp, j, err
 	}
-	return resp, nil
+	return resp, j, nil
 }
 
 func (g *gateway) copyMedia(ctx context.Context, j Job, profile mediaStorageProfile) (string, string, int64, string, error) {
-	resp, err := g.fetchCompletedAsset(ctx, j, http.MethodGet, "")
+	resp, j, err := g.fetchCompletedAssetJob(ctx, j, http.MethodGet, "")
 	if err != nil {
 		return "", "", 0, "无法从原账号下载媒体文件", err
 	}
@@ -331,21 +336,16 @@ func (g *gateway) copyMedia(ctx context.Context, j Job, profile mediaStorageProf
 	mime := http.DetectContentType(header[:headN])
 	if j.Kind == "image" {
 		// A complete header alone is insufficient to publish an original for sharing.
-		if _, _, err := imageConfig(io.NewSectionReader(f, 0, n)); err != nil {
+		var typeErr error
+		mime, typeErr = imageAssetType(io.NewSectionReader(f, 0, n))
+		if typeErr != nil {
 			ext = ""
-		} else if _, _, err := image.Decode(io.NewSectionReader(f, 0, n)); err != nil {
-			ext = ""
+		} else {
+			ext = imageAssetExtension(mime)
 		}
 	} else {
-		switch {
-		case mime == "video/mp4" || (headN >= 12 && bytes.Equal(header[4:8], []byte("ftyp"))):
-			ext = ".mp4"
-			mime = "video/mp4"
-		case mime == "video/webm":
-			ext = ".webm"
-		default:
-			ext = ""
-		}
+		mime, _ = videoAssetMIME(header[:headN], j.MIMEType)
+		ext = videoAssetExtension(mime)
 	}
 	if err = f.Close(); err != nil {
 		return "", "", 0, "暂存媒体文件失败", err
@@ -357,6 +357,9 @@ func (g *gateway) copyMedia(ctx context.Context, j Job, profile mediaStorageProf
 	key := fmt.Sprintf("%s/%x%s", j.Kind, digest, ext)
 	if err = putMedia(ctx, profile, g.store.mediaRoot, key, f.Name(), mime); err != nil {
 		return "", "", 0, "写入媒体存储失败，请检查存储空间、连接和凭据", err
+	}
+	if err = g.store.recordVideoMIME(ctx, j, mime); err != nil {
+		return "", "", 0, "保存媒体格式失败", err
 	}
 	return key, mime, n, "", nil
 }

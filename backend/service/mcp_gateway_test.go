@@ -102,13 +102,14 @@ func TestVideoAPIWithNativeMCPWorker(t *testing.T) {
 	if res := system.request("GET", loc, "owner-key", nil, nil, 200); !bytes.Contains(res.body, []byte(`"status":"completed"`)) {
 		t.Fatal("job did not complete")
 	}
+	clip := nativeTestMP4("isom", 4)
 	system.g.media = &http.Client{Transport: mediaTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://media.example/clip.mp4" || r.Header.Get("Authorization") != "" {
 			t.Error("incorrect media request")
 		}
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(strings.NewReader("video bytes"))}, nil
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(bytes.NewReader(clip))}, nil
 	})}
-	if res := system.request("GET", loc+"/content", "owner-key", nil, nil, 200); string(res.body) != "video bytes" {
+	if res := system.request("GET", loc+"/content", "owner-key", nil, nil, 200); !bytes.Equal(res.body, clip) {
 		t.Fatal("video content mismatch")
 	}
 }

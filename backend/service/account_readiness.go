@@ -22,7 +22,7 @@ type readinessCache struct {
 }
 
 func (e readinessCache) protectsCredits() bool {
-	return e.holdTrial || e.info.subscriptionTrial.trialOnly() || (e.info.hasFreeAllowance() && !e.info.canPay())
+	return e.holdTrial || e.info.subscriptionTrial.trialOnly() || ((e.info.hasFreeAllowance() || e.info.MCPTrialOnly || e.info.TrialExpiresAt > 0) && !e.info.canPay())
 }
 
 func (r *accountRegistry) setReadiness(id string, entry readinessCache) {

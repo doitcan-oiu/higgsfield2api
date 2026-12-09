@@ -22,6 +22,7 @@ type accountInfo struct {
 	MCPUnlimAvailable *bool           `json:"mcp_unlim_available,omitempty"`
 	MCPUnlimModels    []string        `json:"mcp_unlim_models"` // nil if the server has no per-model catalog.
 	MCPTrial          bool            `json:"mcp_trial,omitempty"`
+	MCPTrialOnly      bool            `json:"mcp_trial_only,omitempty"` // A known trial losing its last free use does not establish a paid subscription.
 	TrialExpiresAt    int64           `json:"trial_expires_at,omitempty"`
 	Status            string          `json:"status"`
 	Configured        bool            `json:"configured,omitempty"`

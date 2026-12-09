@@ -35,12 +35,23 @@ func mediaKeyType(key string) (string, error) {
 		return "video/webm", nil
 	case ".mp4":
 		return "video/mp4", nil
+	case ".mov":
+		return "video/quicktime", nil
+	case ".zip":
+		if strings.HasPrefix(key, "video/") && strings.HasSuffix(key, ".exr.zip") {
+			return "application/zip", nil
+		}
+		return "", errors.New("only EXR video frame sequences can be archived as ZIP")
 	case ".png":
 		return "image/png", nil
 	case ".jpg", ".jpeg":
 		return "image/jpeg", nil
 	case ".webp":
 		return "image/webp", nil
+	case ".gif":
+		return "image/gif", nil
+	case ".svg":
+		return "image/svg+xml", nil
 	default:
 		return "", errors.New("unsupported media object extension")
 	}
