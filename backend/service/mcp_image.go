@@ -2,60 +2,12 @@ package service
 
 import (
 	"context"
-	"errors"
 	"maps"
-	"strconv"
-	"strings"
 )
-
-// GPT Image 2.6 defaults to the 1k tier even when an exact pixel size is
-// supplied. Keep the exact dimensions and add the tier on the wire only.
-func setGPTImage26Resolution(params map[string]any) error {
-	size, _ := params["size"].(string)
-	resolution, explicit := params["resolution"]
-	tier, _ := resolution.(string)
-	tier = strings.ToLower(tier)
-	switch shorthand := strings.ToLower(size); shorthand {
-	case "1k", "2k", "4k":
-		if explicit && tier != shorthand {
-			return errors.New("size and resolution specify different resolution tiers")
-		}
-		params["resolution"] = shorthand
-		delete(params, "size")
-		return nil
-	}
-	if explicit {
-		switch tier {
-		case "1k", "2k", "4k":
-			params["resolution"] = tier
-		}
-		return nil
-	}
-	// GIF tiers use a per-frame pixel budget instead of a longest-side limit.
-	if params["output_format"] == "gif" {
-		return nil
-	}
-	width, height, ok := strings.Cut(size, "x")
-	if !ok {
-		return nil
-	}
-	w, widthErr := strconv.Atoi(width)
-	h, heightErr := strconv.Atoi(height)
-	if widthErr != nil || heightErr != nil || w <= 0 || h <= 0 {
-		return nil
-	}
-	switch longest := max(w, h); {
-	case longest > 1024 && longest <= 2048:
-		params["resolution"] = "2k"
-	case longest > 2048 && longest <= 4096:
-		params["resolution"] = "4k"
-	}
-	return nil
-}
 
 func (m *mcpEngine) CreateImage(ctx context.Context, _ Account, r imageWorkerInput) (string, error) {
 	if err := r.validate(); err != nil {
-		return "", toolFailure(400, err.Error(), false)
+		return "", beforeGeneration(toolFailure(400, err.Error(), false))
 	}
 	params := maps.Clone(r.Params)
 	if params == nil {
@@ -66,7 +18,14 @@ func (m *mcpEngine) CreateImage(ctx context.Context, _ Account, r imageWorkerInp
 		params["prompt"] = r.Prompt
 	}
 	_, legacy := imageModels[r.Model]
-	if r.NativeSize || !legacy {
+	if isGPTImage25Or26(r.Model) {
+		dimensions, err := r.gptImageDimensions()
+		if err != nil {
+			return "", beforeGeneration(toolFailure(400, err.Error(), false))
+		}
+		delete(params, "size")
+		maps.Copy(params, dimensions)
+	} else if r.NativeSize || !legacy {
 		if r.NativeSize || r.Size != "auto" {
 			params["size"] = r.Size
 		}
@@ -77,16 +36,20 @@ func (m *mcpEngine) CreateImage(ctx context.Context, _ Account, r imageWorkerInp
 	} else {
 		params["size"] = r.Size
 	}
-	if r.Model == "gpt_image_2_6" {
-		if err := setGPTImage26Resolution(params); err != nil {
-			return "", beforeGeneration(toolFailure(400, err.Error(), false))
-		}
-	}
 	if r.Quality != "auto" {
 		params["quality"] = r.Quality
 	}
 	if r.Background != "auto" {
 		params["background"] = r.Background
+	}
+	if r.Model == "gpt_image_2_5" {
+		// OpenAI clients may request auto. On 2.5 this means the model
+		// default, while 2.6 has a distinct, supported native auto value.
+		if params["quality"] == "auto" {
+			delete(params, "quality")
+		}
+		// This model uses the common count=1 field instead of batch_size.
+		delete(params, "batch_size")
 	}
 	trialOnly, err := m.generationBilling(ctx, r.Model, r.ExpectedWorkspace, r.TrialPlan, r.TrialOnly, mcpTrialImage(r.imageInput), r.UnlimitedOnly)
 	if err != nil {
@@ -94,20 +57,20 @@ func (m *mcpEngine) CreateImage(ctx context.Context, _ Account, r imageWorkerInp
 	}
 	params["use_unlim"] = trialOnly
 
-	medias := make([]map[string]string, 0, len(r.Medias)+1)
-	if len(r.Reference) != 0 {
-		media, err := m.uploadImage(ctx, r.Reference)
-		if err != nil {
-			return "", err
-		}
-		medias = append(medias, map[string]string{"role": "image", "value": media})
-	}
-	for _, ref := range r.Medias {
+	refs := r.referenceMedias()
+	medias := make([]map[string]string, 0, len(refs))
+	for _, ref := range refs {
 		media, err := m.uploadMedia(ctx, ref.Data)
 		if err != nil {
 			return "", err
 		}
-		medias = append(medias, map[string]string{"role": ref.Role, "value": media})
+		role := ref.Role
+		if isGPTImage25Or26(r.Model) && role == "image_references" {
+			// The model catalog calls this slot image_references. The
+			// generate_image tool accepts the wire role image for it.
+			role = "image"
+		}
+		medias = append(medias, map[string]string{"role": role, "value": media})
 	}
 	if len(medias) != 0 {
 		params["medias"] = medias

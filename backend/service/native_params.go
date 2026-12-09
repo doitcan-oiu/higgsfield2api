@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -184,6 +185,20 @@ func nativeNumber(value any) (float64, bool) {
 	return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
+// Check small positive integer controls without rounding JSON decimals such
+// as 1.00000000000000001 to an allowed batch size or frame count.
+func nativeWholeInRange(value any, min, max int) bool {
+	n, ok := nativeNumber(value)
+	if !ok || n < float64(min) || n > float64(max) || math.Trunc(n) != n {
+		return false
+	}
+	if num, ok := value.(json.Number); ok && strings.ContainsAny(string(num), ".eE") {
+		r, ok := new(big.Rat).SetString(string(num))
+		return ok && r.IsInt()
+	}
+	return true
+}
+
 func nativeScalarString(value any) (string, bool) {
 	switch v := value.(type) {
 	case string:
@@ -225,7 +240,7 @@ func validateNativeParams(params map[string]any) error {
 					case "model", "prompt", "seconds", "size", "draftjobid", "params", "medias", "media", "mediaid", "mediaids", "reference", "inputreference", "referencepath", "imageurl", "videourl", "audiourl", "image", "images", "video", "videos", "audio", "audios", "mask", "startimage", "endimage", "referenceimage", "styleimage", "imagereferences", "videoreferences", "audioreferences", "referenceimages", "imageurls", "videourls", "audiourls":
 						return fmt.Errorf("%s must use its dedicated request field", key)
 					case "count", "n", "batchsize", "batch", "nsamples", "numsamples", "samplecount", "numimages", "numvideos", "numoutputs", "numresults", "samples":
-						if n, ok := nativeNumber(child); !ok || n != 1 {
+						if !nativeWholeInRange(child, 1, 1) {
 							return errors.New("only count=1 is supported per task")
 						}
 					case "draft":

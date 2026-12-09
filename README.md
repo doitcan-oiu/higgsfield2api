@@ -162,11 +162,27 @@ curl --fail-with-body -sS "$base/v1/images/generations" \
 
 模型、画质、尺寸和可用素材角色见当前项目的 `GET /v1/models`。例如可在 `params` 中传入模型支持的 `resolution`、`seed` 或 `output_format`。顶层 `response_format` 决定响应使用链接或 Base64。
 
-GPT Image 2.6 的上游模型 ID 是 `gpt_image_2_6`，网关也接受 `image_2_6`。生成 2K 方图可传 `"params":{"resolution":"2k","aspect_ratio":"1:1"}`。静态图需要精确像素时可传 `"size":"2048x2048"`，网关会补上对应的分辨率档位。网页图片日志显示请求的尺寸或档位与比例。
+### GPT Image 2.5 和 2.6 参数
+
+| 请求字段 | GPT Image 2.5 | GPT Image 2.6 |
+|---|---|---|
+| `model`、`variant` | `gpt_image_2_5`，可传 `variant=flare`（默认）或 `sunburst` | Sunburst 用 `gpt_image_2_6`（别名 `image_2_6`），Flare 用 `gpt_image_2_6_flare` |
+| `prompt` | 文本，网关上限 32,000 个字符 | 同左 |
+| `quality` | `low`、`medium`、`high`、`xhigh`、`max`。传 `auto` 时网关使用模型默认值，目前为 `low` | 支持左列五档及原生 `auto`，省略时默认为 `low` |
+| `background` | `auto`、`opaque`、`transparent`，也可省略或传 `null` | 同左 |
+| `resolution`、`aspect_ratio` | `1k`、`2k`、`4k`，默认 `1k`。比例可用 `auto`、`1:1`、`3:2`、`2:3`、`4:3`、`3:4`、`16:9`、`9:16`、`21:9`、`27:16`、`16:27`、`9:8`、`8:9`、`4:5`、`5:4` | 同左 |
+| `size` | 网关把 `2048x1152` 转成 `2k` 和 `16:9`，模型按档位和比例出图 | 支持原生像素尺寸、`auto` 或 `null`。传像素尺寸时网关保留宽高，按需补上档位 |
+| `params.output_format` | 需要交付 PNG、JPEG 时使用顶层 `output_format` | 原生 `png`、`jpeg`、`webp`、`gif`、`svg`，默认 PNG |
+| `frame_count`、`frame_duration_ms` | 不支持动画帧设置 | GIF 支持 2–64 帧、每帧 20–2000 毫秒，均为整数。默认 9 帧、200 毫秒、288×288，每条边须为 16 的倍数 |
+| `medias` / 表单参考图 | 最多 16 张，单张上限 40 MiB，合计 64 MiB。JSON 的 `medias` 数组接受角色 `image` 或 `image_references`，`data` 填 Base64。编辑表单可重复提交 `image`、`image[]` 或 `image_references` 文件字段 | 同左，原生 SVG 只支持无参考图生成 |
+
+每个网关任务生成一个结果，`n` 和 `batch_size` 只接受 1。顶层 `response_format` 选 `url` 或 `b64_json`（默认）。顶层 `output_format` 可选 `native`、`png`、`jpeg`，指定 `jpeg` 后可用整数 `output_compression`（0–100，默认 100）。需要原生 GIF、SVG 或 WebP 时，在 2.6 的 `params.output_format` 中指定格式，并省略顶层 `output_format` 或填 `native`。网关仅提供非流式响应，`stream` 和 `partial_images` 可省略或分别传 `false`、`0`。顶层 `user` 是可选的客户端标识，不参与生成。
+
+例如，2.5 生成 2K 横图可传 `{"model":"gpt_image_2_5","prompt":"生成一张古风漫画","quality":"high","size":"2048x1152","response_format":"url"}`。2.6 生成动图可传 `{"model":"gpt_image_2_6","prompt":"猫咪眨眼","params":{"output_format":"gif","size":"288x288","frame_count":9,"frame_duration_ms":200},"response_format":"url"}`。网页日志显示请求的尺寸或档位与比例，实际像素以返回的文件为准。[上游模型目录](https://github.com/higgsfield-ai/skills/blob/main/higgsfield-generate/references/model-catalog.md)
 
 ### 编辑图片
 
-下面使用普通计费模式，可能消耗积分。旧字段 `image` 接受单张 PNG、JPEG 或 WebP，最大 10 MiB。使用模型的原生素材角色时可传多个文件。
+下面使用普通计费模式，可能消耗积分。单张图片可用 `image` 文件字段，多张参考图可重复提交模型支持的文件字段。
 
 ```sh
 edit_request_id=$(openssl rand -hex 16)

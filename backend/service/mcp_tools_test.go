@@ -441,3 +441,22 @@ func TestMCPAdapterWorkspacePinAndRevokedTrial(t *testing.T) {
 		t.Fatalf("accepted converted subscription: %v", err)
 	}
 }
+
+func TestMCPStatusChoosesBestAvailableResult(t *testing.T) {
+	for _, tc := range []struct{ name, fields, want string }{
+		{"original before preview", `"results":{"rawUrl":"https://media.example/full.png"}`, "full.png"},
+		{"preview alone", `"results":{}`, "preview.png"},
+		{"invalid original", `"results":{"rawUrl":"missing-scheme"}`, "preview.png"},
+		{"top level full result", `"result_url":"https://media.example/final.png","results":{"rawUrl":"https://media.example/full.png"}`, "final.png"},
+		{"EXR before ordinary result", `"result_url":"https://media.example/input.mp4","results":{"exrUrl":"https://media.example/render.zip"}`, "render.zip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, fixture := mcpFixture(t, "Plus", "object")
+			fixture.answers["job_status"] = []string{`{"generation":{"id":"up-1","status":"completed","min_result_url":"https://media.example/preview.png",` + tc.fields + `}}`}
+			state, err := e.Get(t.Context(), Account{}, "up-1")
+			if err != nil || state.ResultURL != "https://media.example/"+tc.want {
+				t.Fatalf("result URL = %q, error = %v", state.ResultURL, err)
+			}
+		})
+	}
+}

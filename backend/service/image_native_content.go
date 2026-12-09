@@ -11,12 +11,14 @@ import (
 	"strings"
 )
 
+const maxImageSide = 8192
+
 // Native artifacts are validated but not transcoded, so GIF animations and
 // SVG vectors survive. Raster decoding stays within the existing pixel limit.
 func imageAssetType(r io.ReadSeeker) (string, error) {
 	cfg, format, err := image.DecodeConfig(r)
 	if err == nil {
-		if (format != "png" && format != "jpeg" && format != "webp" && format != "gif") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || int64(cfg.Width)*int64(cfg.Height) > 4096*4096 {
+		if (format != "png" && format != "jpeg" && format != "webp" && format != "gif") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageSide || cfg.Height > maxImageSide || int64(cfg.Width)*int64(cfg.Height) > 4096*4096 {
 			return "", errors.New("invalid or oversized image")
 		}
 		if _, err := r.Seek(0, io.SeekStart); err != nil {

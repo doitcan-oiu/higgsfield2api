@@ -522,26 +522,28 @@ func (m *mcpEngine) Get(ctx context.Context, _ Account, id string) (JobState, er
 				result = rows[0]
 			}
 		}
-		raw := g.text("result_url", "min_result_url")
-		if raw == "" {
-			raw = result.text("rawUrl", "raw_url", "url")
-		}
-		// EXR renders are ZIP frame sequences. rawUrl can still name the
-		// unprocessed input, so a valid explicit EXR result takes precedence.
-		typ := ""
-		if exr := result.text("exrUrl", "exr_url"); exr != "" {
-			if u, err := url.Parse(exr); err == nil && validMediaURL(u) {
-				raw, typ = exr, "application/zip"
+		// An explicit EXR result is the rendered ZIP; rawUrl may be its input.
+		// For ordinary media, use the full result before a preview.
+		for _, candidate := range []struct{ raw, mime string }{
+			{result.text("exrUrl"), "application/zip"},
+			{result.text("exr_url"), "application/zip"},
+			{g.text("result_url"), ""},
+			{result.text("rawUrl"), ""},
+			{result.text("raw_url"), ""},
+			{result.text("url"), ""},
+			{g.text("min_result_url"), ""},
+		} {
+			u, err := url.Parse(candidate.raw)
+			if err != nil || !validMediaURL(u) {
+				continue
 			}
+			typ := candidate.mime
+			if typ == "" {
+				typ = videoResultMIME(result, u)
+			}
+			return JobState{Status: "completed", Progress: 100, ResultURL: candidate.raw, MIMEType: typ, CreditsUsed: payment, VideoOutput: readVideoOutput(result)}, nil
 		}
-		u, err := url.Parse(raw)
-		if err != nil || !validMediaURL(u) {
-			return JobState{}, toolFailure(502, "Higgsfield MCP 尚未提供有效的下载地址。", false)
-		}
-		if typ == "" {
-			typ = videoResultMIME(result, u)
-		}
-		return JobState{Status: "completed", Progress: 100, ResultURL: raw, MIMEType: typ, CreditsUsed: payment, VideoOutput: readVideoOutput(result)}, nil
+		return JobState{}, toolFailure(502, "Higgsfield MCP 尚未提供有效的下载地址。", false)
 	case "failed", "error", "canceled", "cancelled", "nsfw", "ip_detected", "moderated", "rejected":
 		return JobState{Status: "failed", Error: "Higgsfield MCP 未完成该生成任务。", CreditsUsed: payment}, nil
 	}

@@ -40,7 +40,8 @@ func parseImageFields(fields map[string]any) (imageFields, error) {
 		_, f.NativeSize = native["size"]
 	}
 	response := make(map[string]any)
-	for _, key := range []string{"n", "response_format", "output_format", "output_compression", "stream", "partial_images", "user"} {
+	responseKeys := []string{"n", "response_format", "output_format", "output_compression", "stream", "partial_images", "user"}
+	for _, key := range responseKeys {
 		if value, ok := fields[key]; ok {
 			response[key] = value
 			delete(fields, key)
@@ -56,6 +57,13 @@ func parseImageFields(fields map[string]any) (imageFields, error) {
 	params, err := mergeNativeParams(fields)
 	if err != nil {
 		return f, err
+	}
+	if value, exists := params["size"]; exists && value == nil {
+		model, _ := params["model"].(string)
+		if isGPTImage26(model) || model == "image_2_6" {
+			delete(params, "size")
+			f.NativeSize = false
+		}
 	}
 	_, explicitSize := params["size"]
 	for key, dest := range map[string]*string{"model": &f.Model, "prompt": &f.Prompt, "size": &f.Size} {
@@ -91,8 +99,8 @@ func parseImageFields(fields map[string]any) (imageFields, error) {
 		}
 		delete(params, "medias")
 	}
-	for _, key := range []string{"stream", "partial_images", "response_format"} {
-		if _, found := params[key]; found {
+	for _, key := range responseKeys {
+		if _, found := params[key]; found && key != "output_format" {
 			return f, fmt.Errorf("%s must be a top-level response option.", key)
 		}
 	}
@@ -120,9 +128,6 @@ func (f imageFields) output() (imageOutput, error) {
 			o.format = "native"
 		}
 	}
-	if requested, ok := f.Params["output_format"].(string); ok && (requested == "svg" || requested == "gif") && f.OutputFormat != "" {
-		return o, errors.New("For native GIF/SVG output, omit top-level output_format to preserve the original artifact.")
-	}
 	switch {
 	case f.N != nil && *f.N != 1:
 		return o, errors.New("n must be 1.")
@@ -131,7 +136,11 @@ func (f imageFields) output() (imageOutput, error) {
 	case o.response != "b64_json" && o.response != "url":
 		return o, errors.New("response_format must be b64_json or url.")
 	case o.format != "png" && o.format != "jpeg" && o.format != "native":
-		return o, errors.New("output_format must be png or jpeg.")
+		return o, errors.New("Top-level output_format must be png, jpeg, or native. To request model-supported WebP, GIF, or SVG, use params.output_format and native delivery.")
+	}
+	requested, _ := f.Params["output_format"].(string)
+	if o.format != "native" && (strings.EqualFold(requested, "svg") || strings.EqualFold(requested, "gif")) {
+		return o, errors.New("For native GIF/SVG output, omit top-level output_format or set it to native to preserve the original artifact.")
 	}
 	if f.OutputCompression != nil {
 		if o.format != "jpeg" || *f.OutputCompression < 0 || *f.OutputCompression > 100 {
@@ -346,7 +355,7 @@ func (g *gateway) respondImage(w http.ResponseWriter, r *http.Request, p project
 // Reject invalid and oversized rasters before decoding their full pixel buffer.
 func imageConfig(r io.Reader) (image.Config, string, error) {
 	c, format, err := image.DecodeConfig(r)
-	if err != nil || (format != "png" && format != "jpeg" && format != "webp") || c.Width <= 0 || c.Height <= 0 || c.Width > 8192 || c.Height > 8192 || int64(c.Width)*int64(c.Height) > 4096*4096 {
+	if err != nil || (format != "png" && format != "jpeg" && format != "webp") || c.Width <= 0 || c.Height <= 0 || c.Width > maxImageSide || c.Height > maxImageSide || int64(c.Width)*int64(c.Height) > 4096*4096 {
 		return image.Config{}, "", errors.New("invalid or oversized image")
 	}
 	return c, format, nil

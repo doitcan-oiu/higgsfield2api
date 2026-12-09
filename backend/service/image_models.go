@@ -40,6 +40,15 @@ type imageWorkerInput struct {
 	ExpectedWorkspace string `json:"expected_workspace,omitempty"`
 }
 
+// Keep the historical single-image representation in the request digest.
+// Combine the old field and native media only for validation and upload.
+func (p imageInput) referenceMedias() []VideoMedia {
+	if len(p.Reference) == 0 {
+		return p.Medias
+	}
+	return append([]VideoMedia{{Role: "image", Data: p.Reference}}, p.Medias...)
+}
+
 func (p *imageInput) validate() error {
 	if p.Model == "" {
 		p.Model = "gpt_image_2"
@@ -77,15 +86,35 @@ func (p *imageInput) validate() error {
 	if len(p.Reference) > maxImage || (len(p.Reference) != 0 && imageSuffix(p.Reference) == "") {
 		return errors.New("The reference must be a PNG, JPEG, or WebP image up to 10 MiB.")
 	}
-	refs := append([]VideoMedia(nil), p.Medias...)
-	if len(p.Reference) != 0 {
-		refs = append(refs, VideoMedia{Role: "image", Data: p.Reference})
-	}
+	refs := p.referenceMedias()
 	if err := validateVideoMedias(refs); err != nil {
 		return err
 	}
+	if len(refs) > 0 && isGPTImage25Or26(p.Model) {
+		if len(refs) > 16 {
+			return errors.New("This model accepts at most 16 reference images.")
+		}
+		format, _ := p.Params["output_format"].(string)
+		if isGPTImage26(p.Model) && strings.EqualFold(strings.TrimSpace(format), "svg") {
+			return errors.New("SVG output does not accept reference images.")
+		}
+		for _, ref := range refs {
+			info, _ := mediaTypeOf(ref.Data) // Already checked by validateVideoMedias.
+			if (ref.Role != "image" && ref.Role != "image_references") || info.Kind != "image" {
+				return errors.New("Use an image file with role image_references or multipart field image for this model.")
+			}
+		}
+	}
 	if err := validateNativeParams(p.Params); err != nil {
 		return err
+	}
+	if err := p.validateGPTImageOptions(); err != nil {
+		return err
+	}
+	if isGPTImage25Or26(p.Model) {
+		if _, err := p.gptImageDimensions(); err != nil {
+			return err
+		}
 	}
 	if legacy {
 		if _, ok := p.Params["quality"]; ok {

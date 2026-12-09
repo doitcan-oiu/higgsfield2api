@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -58,6 +59,36 @@ func TestGPTImage26QualityWith2KSize(t *testing.T) {
 		if params["size"] != "2048x1152" || params["resolution"] != "2k" || params["quality"] != tc.quality {
 			t.Fatalf("unexpected generation parameters: %#v", params)
 		}
+	}
+}
+
+func TestGPTImage25WideGenerationURL(t *testing.T) {
+	s := newImageGatewayFixture(t, "gpt_image_2_5")
+	var wide bytes.Buffer
+	if err := png.Encode(&wide, image.NewGray(image.Rect(0, 0, 2048, 1152))); err != nil {
+		t.Fatal(err)
+	}
+	s.g.media = &http.Client{Transport: mediaTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(wide.Bytes()))}, nil
+	})}
+	for _, quality := range []string{"medium", "high"} {
+		body := fmt.Sprintf(`{"model":"gpt_image_2_5","prompt":"生成一张古风漫画","quality":%q,"size":"2048x1152","response_format":"url"}`, quality)
+		res := s.request("POST", "/v1/images/generations", "owner-key", http.Header{"Content-Type": {"application/json"}}, strings.NewReader(body), 200)
+		params := <-s.params
+		if _, sentSize := params["size"]; sentSize || params["resolution"] != "2k" || params["aspect_ratio"] != "16:9" || params["quality"] != quality {
+			t.Fatalf("unexpected GPT Image 2.5 params: %#v", params)
+		}
+		link := readImageFixtureResponse(t, res.body).Data[0].URL
+		resp, err := s.server.Client().Get(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("download: status=%d err=%v", resp.StatusCode, err)
+		}
+		assertImageDimensions(t, data, "png", 2048, 1152)
 	}
 }
 
@@ -122,6 +153,11 @@ func TestImageNativeSizeIsNotAResponseTransform(t *testing.T) {
 		{"new_top_level", "gpt_image_2_6", `"size":"1536x1024"`, "1536x1024", "1536x1024", "2k", nil},
 		{"new_params", "gpt_image_2_6", `"params":{"size":"1024x1024","aspect_ratio":"16:9"}`, "1024x1024", "1024x1024", nil, "16:9"},
 		{"2k_square", "image_2_6", `"size":"2048x2048"`, "2048x2048", "2048x2048", "2k", nil},
+		{"25_portrait", "gpt_image_2_5", `"params":{"size":"1152x2048"}`, "1152x2048", nil, "2k", "9:16"},
+		{"25_ultrawide", "gpt_image_2_5", `"size":"3360x1440"`, "3360x1440", nil, "4k", "21:9"},
+		{"25_tier", "gpt_image_2_5", `"size":"2K","aspect_ratio":"1:1"`, "2K", nil, "2k", "1:1"},
+		{"25_square", "gpt_image_2_5", `"size":"1024x1024"`, "1024x1024", nil, "1k", "1:1"},
+		{"25_native", "gpt_image_2_5", `"resolution":"2k","aspect_ratio":"16:9"`, "2k · 16:9", nil, "2k", "16:9"},
 		{"4k_portrait", "gpt_image_2_6", `"params":{"size":"1440x2560"}`, "1440x2560", "1440x2560", "4k", nil},
 		{"size_tier", "gpt_image_2_6", `"size":"2K","aspect_ratio":"1:1"`, "2K", nil, "2k", "1:1"},
 		{"explicit_tier", "gpt_image_2_6", `"size":"2048x2048","resolution":"4K"`, "2048x2048", "2048x2048", "4k", nil},
@@ -270,6 +306,10 @@ func TestImageNativeRejectsControlFieldsAndAmbiguity(t *testing.T) {
 		`{"prompt":"lake","params":{"seed":1,"seed":2}}`,
 		`{"prompt":"lake","size":"1024x1024","aspect_ratio":"16:9"}`,
 		`{"model":"gpt_image_2_6","prompt":"lake","size":"2K","resolution":"1k"}`,
+		`{"model":"gpt_image_2_5","prompt":"lake","size":"2048x1152","aspect_ratio":"1:1"}`,
+		`{"model":"gpt_image_2_5","prompt":"lake","size":"2048x1152","resolution":"1k"}`,
+		`{"model":"gpt_image_2_5","prompt":"lake","size":"1200x8000"}`,
+		`{"model":"gpt_image_2_5","prompt":"lake","size":"1234x777"}`,
 		`{"prompt":"lake","medias":[{"role":"image","value":"foreign-id"}]}`,
 		`{"prompt":"lake","output_format":"png","params":{"output_format":"svg"}}`,
 	} {
