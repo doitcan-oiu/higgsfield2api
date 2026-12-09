@@ -354,6 +354,9 @@ func (g *gateway) copyMedia(ctx context.Context, j Job, profile mediaStorageProf
 		return "", "", 0, "上游返回的媒体文件格式无效", errors.New("invalid media format")
 	}
 	digest := sha256.Sum256([]byte(j.OwnerID + "\x00" + j.ID))
+	if profile.Backend == "s3" && mime == "image/svg+xml" {
+		ext = ".download.svg"
+	}
 	key := fmt.Sprintf("%s/%x%s", j.Kind, digest, ext)
 	if err = putMedia(ctx, profile, g.store.mediaRoot, key, f.Name(), mime); err != nil {
 		return "", "", 0, "写入媒体存储失败，请检查存储空间、连接和凭据", err

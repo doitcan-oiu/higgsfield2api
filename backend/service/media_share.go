@@ -14,11 +14,29 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"higgsfield2api/backend/internal/errtext"
 )
 
 type mediaShare struct {
 	URL       string `json:"url"`
-	ExpiresAt int64  `json:"expires_at"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+	URLType   string `json:"url_type,omitempty"`
+}
+
+// Use the public domain of the bucket that actually holds this object. The
+// gateway origin and authenticated S3 endpoint serve different protocols.
+func objectPublicURL(p mediaStorageProfile, key string) string {
+	if p.Backend != "s3" || p.PublicObjectURL == "" {
+		return ""
+	}
+	typ, err := mediaKeyType(key)
+	if err != nil || (typ == "image/svg+xml" && !strings.HasSuffix(key, ".download.svg")) {
+		// Older SVG objects lack attachment metadata. Keep their signed gateway
+		// download, which supplies the missing Content-Disposition header.
+		return ""
+	}
+	return p.PublicObjectURL + "/" + key
 }
 
 func shareOrigin(r *http.Request, configured string) string {
@@ -38,7 +56,16 @@ func mediaSignature(key [32]byte, owner, id string, exp int64) []byte {
 	return h.Sum(nil)
 }
 
-func (g *gateway) mediaLink(r *http.Request, j Job) (mediaShare, error) {
+func (g *gateway) mediaLink(r *http.Request, j Job, a mediaArchive) (mediaShare, error) {
+	if a.Status == "ready" && a.Backend == "s3" {
+		p, err := g.store.mediaStorageProfile(r.Context(), a.profileID)
+		if err != nil {
+			return mediaShare{}, err
+		}
+		if direct := objectPublicURL(p, a.key); direct != "" {
+			return mediaShare{URL: direct, URLType: "public_object"}, nil
+		}
+	}
 	settings, err := g.store.mediaSettings(r.Context())
 	if err != nil {
 		return mediaShare{}, err
@@ -182,13 +209,17 @@ func (g *gateway) writeVideo(w http.ResponseWriter, r *http.Request, j Job) {
 			result["draft_id"] = j.ID
 		}
 		if a.Status == "ready" {
-			link, err := g.mediaLink(r, j)
+			link, err := g.mediaLink(r, j, a)
 			if err != nil {
 				archiveResponseError(w, err)
 				return
 			}
 			result["url"] = link.URL
-			result["expires_at"] = link.ExpiresAt
+			if link.URLType != "" {
+				result["url_type"] = link.URLType
+			} else {
+				result["expires_at"] = link.ExpiresAt
+			}
 		}
 		mime := j.MIMEType
 		if a.Status == "ready" && a.mime != "" {
@@ -226,6 +257,7 @@ func (c *console) mediaShareRoutes(mux *http.ServeMux) {
 			return
 		}
 		a, err := c.g.store.mediaForJob(r.Context(), j, false)
+		a.Message = errtext.Public(a.Message)
 		c.respond(w, a, err)
 	})
 	mux.HandleFunc("POST /admin/api/jobs/{id}/share", func(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +282,7 @@ func (c *console) mediaShareRoutes(mux *http.ServeMux) {
 			apiError(w, 409, "media_proxy_disabled", "请先在设置中开启该类型的媒体代理，再获取分享链接。")
 			return
 		}
-		link, err := c.g.mediaLink(r, j)
+		link, err := c.g.mediaLink(r, j, a)
 		if err != nil {
 			apiError(w, 409, "share_key_unavailable", "任务所属项目的签名密钥不可用。")
 			return

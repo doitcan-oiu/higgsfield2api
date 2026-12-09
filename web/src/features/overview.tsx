@@ -23,21 +23,13 @@ import {
 } from '@/components/ui/table'
 import { useResource } from '@/hooks/use-resource'
 import type { JobKind, KindStats, Overview as OverviewData, Sample } from '@/lib/api'
-import { number } from '@/lib/display'
+import { duration, number } from '@/lib/display'
 import { JobsTable } from './jobs'
 function successRate(completed: number, failed: number) {
   const terminal = completed + failed
   return terminal
     ? ((100 * completed) / terminal).toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + '%'
     : '—'
-}
-function duration(totalSeconds: number, samples: number) {
-  if (!samples) return '—'
-  const seconds = Math.round(totalSeconds / samples)
-  if (seconds < 60) return seconds + ' 秒'
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return minutes + ' 分 ' + (seconds % 60) + ' 秒'
-  return Math.floor(minutes / 60) + ' 小时 ' + (minutes % 60) + ' 分'
 }
 
 function KindBreakdown({ kind, stats }: { kind: JobKind; stats: KindStats }) {

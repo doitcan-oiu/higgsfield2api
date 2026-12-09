@@ -64,7 +64,7 @@ func (m *accountManager) completeCallback(ctx context.Context, id string, reply 
 		err = account.call(callCtx, "POST", "/internal/account/login/callback", reply, &struct{}{})
 	}
 	if err != nil {
-		return &UpstreamError{Status: 400, Message: "Higgsfield 授权未完成，请在管理台查看账号状态并重新获取授权链接"}
+		return &UpstreamError{Status: 400, Message: "授权未完成，请在管理台查看账号状态并重新获取授权链接"}
 	}
 	return nil
 }

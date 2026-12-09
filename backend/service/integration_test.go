@@ -309,8 +309,8 @@ func TestVideoAPIWorkersPersistenceAndDownload(t *testing.T) {
 
 func TestVideoAPIUpstreamFailureNeverResubmits(t *testing.T) {
 	for _, failure := range []UpstreamError{
-		{Status: 429, Message: "Account rate limit."},
-		{Status: 502, Message: "Upstream connection lost.", Uncertain: true},
+		{Status: 429, Message: "Higgsfield rate-limited this account."},
+		{Status: 502, Message: "Could not reach Higgsfield MCP.", Uncertain: true},
 	} {
 		t.Run(fmt.Sprint(failure.Status), func(t *testing.T) {
 			s := newVideoSystem(t)
@@ -321,7 +321,21 @@ func TestVideoAPIUpstreamFailureNeverResubmits(t *testing.T) {
 				submitStatus = 200
 			}
 			create := s.postJSON("owner-key", "repeat", body, submitStatus)
+			location := create.header.Get("Location")
+			if failure.Uncertain {
+				// This is the wording persisted by older gateway versions.
+				_, err := s.g.store.db.Exec("UPDATE jobs SET error=? WHERE id=?", "Submission outcome unknown after restart. Check Higgsfield Assets before creating another job.", strings.TrimPrefix(location, "/v1/videos/"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			replay := s.postJSON("owner-key", "repeat", body, 200)
+			status := s.request("GET", location, "owner-key", nil, nil, 200)
+			for _, got := range []recordedResponse{create, replay, status} {
+				if strings.Contains(strings.ToLower(string(got.body)), "higgsfield") || (failure.Uncertain && !bytes.Contains(got.body, []byte("submission_unknown"))) {
+					t.Fatalf("unexpected public failure: %s", got.body)
+				}
+			}
 			if failure.Status == 429 {
 				// A new project whose rotation starts with a must honor a's
 				// cooldown rather than advance to b before the deadline.
@@ -332,9 +346,6 @@ func TestVideoAPIUpstreamFailureNeverResubmits(t *testing.T) {
 			}
 			if replay.header.Get("Location") != create.header.Get("Location") || !bytes.Contains(replay.body, []byte(`"status":"failed"`)) {
 				t.Fatalf("incorrect retry after failed submission: %s", replay.body)
-			}
-			if failure.Uncertain && !bytes.Contains(create.body, []byte("submission_unknown")) {
-				t.Fatalf("uncertain outcome missing from client error: %s", create.body)
 			}
 			if len(s.engines["a"].requests) != 1 || len(s.engines["b"].requests) != 0 {
 				t.Fatal("failed generation was submitted again")

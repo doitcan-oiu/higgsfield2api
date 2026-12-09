@@ -532,7 +532,7 @@ func (s *Store) failWithStatus(ctx context.Context, owner, id, message string, s
 // generation here could spend a second set of credits.
 func (s *Store) RecoverInterrupted(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'failed', completed_at = ?,
-		error = 'Submission outcome unknown after restart. Check Higgsfield Assets before creating another job.'
+		error = 'Submission outcome unknown after restart. Check the generation history before creating another job.'
 		WHERE status = 'queued' AND upstream_id = ''`, time.Now().Unix())
 	return err
 }

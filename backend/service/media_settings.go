@@ -24,6 +24,7 @@ type mediaSettings struct {
 type mediaStorageProfile struct {
 	ID                                int64
 	Backend, Endpoint, Region, Bucket string
+	PublicObjectURL                   string
 	AccessKey                         string `json:"-"`
 	SecretKey                         string `json:"-"`
 	PathStyle                         bool
@@ -35,6 +36,7 @@ type mediaS3View struct {
 	Bucket                string `json:"bucket"`
 	PathStyle             bool   `json:"path_style"`
 	CredentialsConfigured bool   `json:"credentials_configured"`
+	PublicObjectURL       string `json:"public_object_url"`
 }
 
 type mediaSettingsView struct {
@@ -47,12 +49,13 @@ type mediaSettingsView struct {
 }
 
 type mediaS3Change struct {
-	Endpoint  string `json:"endpoint"`
-	Region    string `json:"region"`
-	Bucket    string `json:"bucket"`
-	PathStyle bool   `json:"path_style"`
-	AccessKey string `json:"access_key"`
-	SecretKey string `json:"secret_key"`
+	Endpoint        string  `json:"endpoint"`
+	Region          string  `json:"region"`
+	Bucket          string  `json:"bucket"`
+	PathStyle       bool    `json:"path_style"`
+	AccessKey       string  `json:"access_key"`
+	SecretKey       string  `json:"secret_key"`
+	PublicObjectURL *string `json:"public_object_url"`
 }
 
 type mediaSettingsChange struct {
@@ -76,6 +79,7 @@ func (s *Store) initMediaSettings() error {
 		backend TEXT NOT NULL CHECK(backend IN ('local','s3')),
 		endpoint TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', bucket TEXT NOT NULL DEFAULT '',
 		path_style INTEGER NOT NULL DEFAULT 0, access_key TEXT NOT NULL DEFAULT '', secret_key TEXT NOT NULL DEFAULT '',
+		public_object_url TEXT NOT NULL DEFAULT '',
 		UNIQUE(backend,endpoint,region,bucket,path_style)
 	);
 	INSERT OR IGNORE INTO media_storage_profiles(id,backend) VALUES(1,'local');
@@ -87,6 +91,15 @@ func (s *Store) initMediaSettings() error {
 	INSERT OR IGNORE INTO media_settings(id,revision,profile_id,proxy_images,proxy_videos) VALUES(1,1,1,0,0);`)
 	if err != nil {
 		return err
+	}
+	var hasPublicURL bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('media_storage_profiles') WHERE name='public_object_url')").Scan(&hasPublicURL); err != nil {
+		return err
+	}
+	if !hasPublicURL {
+		if _, err = tx.Exec("ALTER TABLE media_storage_profiles ADD COLUMN public_object_url TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -100,8 +113,8 @@ func (s *Store) mediaSettings(ctx context.Context) (mediaSettings, error) {
 
 func readMediaStorageProfile(ctx context.Context, q policyReader, id int64) (mediaStorageProfile, error) {
 	var p mediaStorageProfile
-	err := q.QueryRowContext(ctx, `SELECT id,backend,endpoint,region,bucket,path_style,access_key,secret_key FROM media_storage_profiles WHERE id=?`, id).
-		Scan(&p.ID, &p.Backend, &p.Endpoint, &p.Region, &p.Bucket, &p.PathStyle, &p.AccessKey, &p.SecretKey)
+	err := q.QueryRowContext(ctx, `SELECT id,backend,endpoint,region,bucket,path_style,access_key,secret_key,public_object_url FROM media_storage_profiles WHERE id=?`, id).
+		Scan(&p.ID, &p.Backend, &p.Endpoint, &p.Region, &p.Bucket, &p.PathStyle, &p.AccessKey, &p.SecretKey, &p.PublicObjectURL)
 	return p, err
 }
 
@@ -114,11 +127,11 @@ func readMediaSettingsView(ctx context.Context, q policyReader) (mediaSettingsVi
 	err := q.QueryRowContext(ctx, `
 		SELECT s.revision,s.proxy_images,s.proxy_videos,s.public_base_url,p.backend,
 			COALESCE(b.endpoint,''),COALESCE(b.region,''),COALESCE(b.bucket,''),COALESCE(b.path_style,0),
-			COALESCE(b.access_key<>'' AND b.secret_key<>'',0)
+			COALESCE(b.access_key<>'' AND b.secret_key<>'',0),COALESCE(b.public_object_url,'')
 		FROM media_settings s JOIN media_storage_profiles p ON p.id=s.profile_id
 		LEFT JOIN media_storage_profiles b ON b.id=s.last_s3_id WHERE s.id=1`).
 		Scan(&v.Revision, &v.ProxyImages, &v.ProxyVideos, &v.PublicBaseURL, &v.Backend,
-			&v.S3.Endpoint, &v.S3.Region, &v.S3.Bucket, &v.S3.PathStyle, &v.S3.CredentialsConfigured)
+			&v.S3.Endpoint, &v.S3.Region, &v.S3.Bucket, &v.S3.PathStyle, &v.S3.CredentialsConfigured, &v.S3.PublicObjectURL)
 	return v, err
 }
 
@@ -161,6 +174,16 @@ func saveMediaS3(ctx context.Context, tx *sql.Tx, previousID sql.NullInt64, b me
 	if !mediaBucketName.MatchString(b.Bucket) || strings.Contains(b.Bucket, "..") || !mediaRegionName.MatchString(b.Region) {
 		return 0, invalidMediaSetting("请输入有效的 Bucket 名称和签名区域。")
 	}
+	var publicURL string
+	if b.PublicObjectURL != nil {
+		publicURL = strings.TrimSpace(*b.PublicObjectURL)
+		if publicURL != "" {
+			publicURL, err = mediaOrigin(publicURL)
+			if err != nil || !strings.HasPrefix(publicURL, "https://") {
+				return 0, invalidMediaSetting("对象存储公网地址须为 Bucket 的 HTTPS 根地址。")
+			}
+		}
+	}
 	if previousID.Valid {
 		previous, err := readMediaStorageProfile(ctx, tx, previousID.Int64)
 		if err != nil {
@@ -189,10 +212,11 @@ func saveMediaS3(ctx context.Context, tx *sql.Tx, previousID sql.NullInt64, b me
 		return 0, invalidMediaSetting("首次设置或更换 Endpoint 时须输入完整的 Access Key ID 和 Secret Access Key。")
 	}
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO media_storage_profiles(backend,endpoint,region,bucket,path_style,access_key,secret_key)
-		VALUES('s3',?,?,?,?,?,?) ON CONFLICT(backend,endpoint,region,bucket,path_style)
-		DO UPDATE SET access_key=excluded.access_key, secret_key=excluded.secret_key RETURNING id`,
-		endpoint, b.Region, b.Bucket, b.PathStyle, b.AccessKey, b.SecretKey).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO media_storage_profiles(backend,endpoint,region,bucket,path_style,access_key,secret_key,public_object_url)
+		VALUES('s3',?,?,?,?,?,?,?) ON CONFLICT(backend,endpoint,region,bucket,path_style)
+		DO UPDATE SET access_key=excluded.access_key, secret_key=excluded.secret_key,
+			public_object_url=CASE WHEN ? THEN excluded.public_object_url ELSE public_object_url END RETURNING id`,
+		endpoint, b.Region, b.Bucket, b.PathStyle, b.AccessKey, b.SecretKey, publicURL, b.PublicObjectURL != nil).Scan(&id)
 	return id, err
 }
 

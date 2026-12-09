@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"higgsfield2api/backend/internal/errtext"
 )
 
 // Concurrent replays of a synchronous Images call share one terminal
@@ -124,13 +126,13 @@ func imageJobResult(j Job) (Job, error) {
 	}
 	message := j.Error
 	if message == "" {
-		message = "Higgsfield did not return a completed image."
+		message = "No completed image was returned."
 	}
 	status := j.ErrorHTTPStatus
 	if status == 0 {
 		status = http.StatusBadGateway
 	}
-	return j, &UpstreamError{Status: status, Message: message, Uncertain: strings.HasPrefix(message, submissionUnknown)}
+	return j, &UpstreamError{Status: status, Message: errtext.Public(message), Uncertain: strings.HasPrefix(message, submissionUnknown)}
 }
 
 func writeImageJobError(w http.ResponseWriter, err error) {

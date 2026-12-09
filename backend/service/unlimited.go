@@ -20,7 +20,7 @@ func unlimitedOnly(h http.Header) (bool, error) {
 	if len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "unlimited") {
 		return true, nil
 	}
-	return false, errors.New("X-Higgsfield-Billing-Mode must be unlimited when supplied.")
+	return false, errors.New("The billing mode header must be unlimited when supplied.")
 }
 
 func (g *gateway) rejectUnavailableUnlimited(w http.ResponseWriter, r *http.Request, model string, err error) bool {

@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,6 +42,88 @@ func imageDownloadURL(r *http.Request, owner, id string, o imageOutput, expires 
 	values := url.Values{"project": {owner}, "expires": {strconv.FormatInt(expires, 10)}, "format": {o.format}, "compression": {strconv.Itoa(o.compression)}, "sig": {hex.EncodeToString(imageSignature(key, owner, id, o, expires))}}
 	u := url.URL{Path: "/v1/images/" + id + "/content", RawQuery: values.Encode()}
 	return shareOrigin(r, configured) + u.String()
+}
+
+func (g *gateway) imageResponseURL(r *http.Request, j Job, o imageOutput) (string, error) {
+	a, err := g.store.awaitMedia(r.Context(), j, 90*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if a.Status == "ready" && a.Backend == "s3" {
+		p, err := g.store.mediaStorageProfile(r.Context(), a.profileID)
+		if err != nil {
+			return "", err
+		}
+		if original := objectPublicURL(p, a.key); original != "" {
+			// formatImage preserves an original PNG byte-for-byte without a resize.
+			if o.format == "native" || (o.format == "png" && a.mime == "image/png" && (j.Size == "" || j.Size == "auto")) {
+				return original, nil
+			}
+			return publicImageVariant(r.Context(), p, a.key, j.Size, o)
+		}
+	}
+	settings, err := g.store.mediaSettings(r.Context())
+	if err != nil {
+		return "", err
+	}
+	exp := time.Now().Add(time.Hour).Unix()
+	return imageDownloadURL(r, j.OwnerID, j.ID, o, exp, sha256.Sum256([]byte(bearer(r))), settings.PublicBaseURL), nil
+}
+
+// Serialize cache misses for the same immutable object, including concurrent
+// idempotent replays. A fixed set of locks avoids retaining per-job state.
+var imageVariantLocks = func() (locks [64]chan struct{}) {
+	for i := range locks {
+		locks[i] = make(chan struct{}, 1)
+	}
+	return locks
+}()
+
+func publicImageVariant(parent context.Context, p mediaStorageProfile, original, size string, o imageOutput) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	digest := sha256.Sum256([]byte(fmt.Sprintf("v1\n%s\n%s\n%s\n%d", original, size, o.format, o.compression)))
+	typ := "image/" + o.format
+	key := fmt.Sprintf("image/variants/%x%s", digest, imageAssetExtension(typ))
+	link := objectPublicURL(p, key)
+	lock := imageVariantLocks[int(digest[0])%len(imageVariantLocks)]
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	cached, err := openMedia(ctx, p, "", key, http.MethodHead, "")
+	if err == nil {
+		cached.Body.Close()
+		if cached.ContentLength > 0 {
+			return link, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	select {
+	case imageDeliverySlots <- struct{}{}:
+		defer func() { <-imageDeliverySlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	resp, err := openMedia(ctx, p, "", original, http.MethodGet, "")
+	if err != nil {
+		return "", err
+	}
+	data, err := readImageResponse(resp)
+	if err != nil {
+		return "", err
+	}
+	data, err = formatImage(data, size, o)
+	if err != nil {
+		return "", err
+	}
+	if err := putS3Media(ctx, p, key, bytes.NewReader(data), typ, int64(len(data))); err != nil {
+		return "", err
+	}
+	return link, nil
 }
 
 func (g *gateway) imageContent(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +177,10 @@ func (g *gateway) downloadImage(r *http.Request, j Job) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readImageResponse(resp)
+}
+
+func readImageResponse(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxImageDownload {
 		return nil, errors.New("image unavailable")

@@ -147,11 +147,17 @@ func TestImageRuntimeTrialFailureStaysOnOriginalAccount(t *testing.T) {
 	defer cancel()
 	p := project{ID: "pool", Accounts: []string{"b", "a"}}
 	payload := imageInput{Model: "nano_banana_pro", Prompt: "orchard", Size: "auto", Quality: "auto"}
-	for range 2 {
-		_, err := g.generateImage(ctx, p, payload, "one-intent")
+	for attempt := range 2 {
+		j, err := g.generateImage(ctx, p, payload, "one-intent")
 		var failure *UpstreamError
-		if !errors.As(err, &failure) || !failure.Uncertain || failure.Status != 502 {
+		if !errors.As(err, &failure) || !failure.Uncertain || failure.Status != 502 || strings.Contains(strings.ToLower(failure.Message), "higgsfield") {
 			t.Fatal("ambiguous image submission did not persist its error", err)
+		}
+		if attempt == 0 {
+			_, err = g.store.db.ExecContext(ctx, "UPDATE jobs SET error=? WHERE id=?", "Submission outcome unknown. Could not reach Higgsfield MCP. Check this account’s Higgsfield history before starting another generation.", j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if calls.Load() != 1 {

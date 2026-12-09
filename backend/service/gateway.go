@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"higgsfield2api/backend/adminrepo"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"higgsfield2api/backend/adminrepo"
+	"higgsfield2api/backend/internal/errtext"
 )
 
 const submissionUnknown = "Submission outcome unknown"
@@ -40,7 +42,7 @@ func video(j Job) map[string]any {
 		if strings.HasPrefix(j.Error, submissionUnknown) {
 			code = "submission_unknown"
 		}
-		v["error"] = map[string]string{"code": code, "message": j.Error}
+		v["error"] = map[string]string{"code": code, "message": errtext.Public(j.Error)}
 	}
 	return v
 }
@@ -120,6 +122,7 @@ func writeUpstreamError(w http.ResponseWriter, err error) {
 		code := "upstream_error"
 		if e.Uncertain {
 			code = "submission_unknown"
+			w.Header().Set("x-should-retry", "false")
 		} else if e.UnlimitedRejected {
 			code = "unlimited_unavailable"
 			w.Header().Set("x-should-retry", "false")
@@ -200,7 +203,7 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, p project) {
 		apiError(w, 429, "upstream_rate_limited", cooldown.Error())
 		return
 	case errors.Is(err, ErrNoReadyAccounts):
-		apiError(w, 503, "no_ready_accounts", "账号池尚无可用账号，请完成 Higgsfield 授权并选择计费工作区")
+		apiError(w, 503, "no_ready_accounts", "账号池尚无可用账号，请完成账号授权并选择计费工作区")
 		return
 	case errors.Is(err, errNoEligibleAccounts):
 		apiError(w, 503, "no_eligible_accounts", "没有可处理此模型、尺寸和时长的有效 MCP 试用或订阅工作区。")
@@ -383,7 +386,7 @@ func (g *gateway) finishSubmissionFailure(j Job, err error, rateLimited bool) er
 	}
 	failure := *upstream
 	if failure.Uncertain {
-		failure.Message = submissionUnknown + ". " + failure.Message + " Check this account’s Higgsfield history before starting another generation."
+		failure.Message = submissionUnknown + ". " + failure.Message + " Check this account’s generation history before submitting again."
 	}
 	if rateLimited {
 		if err := g.store.coolAccount(save, j.AccountID); err != nil {
@@ -413,7 +416,7 @@ func (g *gateway) refresh(ctx context.Context, j Job) error {
 		}
 	}
 	if errors.As(err, &failure) && (failure.Status == 404 || failure.Status == 410) {
-		return g.store.Update(ctx, j.OwnerID, j.ID, JobState{Status: "failed", Error: "The original Higgsfield workspace no longer has this job."})
+		return g.store.Update(ctx, j.OwnerID, j.ID, JobState{Status: "failed", Error: "The original workspace no longer has this job."})
 	}
 	if err != nil {
 		return err

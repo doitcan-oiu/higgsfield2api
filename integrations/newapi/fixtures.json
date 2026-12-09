@@ -109,6 +109,21 @@
       "expected":{"size":"1280x720","seconds":"5"}
     },
     {
+      "name":"return a completed public bucket object","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"url_type":"public_object","url":"https://videos.example/media/example.mp4","mime_type":"video/mp4"}}],
+      "expected":{"url":"https://videos.example/media/example.mp4","url_type":"public_object","mime_type":"video/mp4"}
+    },
+    {
+      "name":"keep a signed gateway share link private","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"url":"https://gateway.example/v1/media/video_123/content?sig=example","expires_at":2000000000}}],
+      "expected":{}
+    },
+    {
+      "name":"omit a signed URL even when marked public","hook":"protocols","path":["openai_video","render"],
+      "args":[{},{"status":"SUCCESS","data":{"url_type":"public_object","url":"https://videos.example/media/example.mp4?X-Amz-Signature=example"}}],
+      "expected":{}
+    },
+    {
       "name":"expose only the tokenized prompt count","hook":"protocols","path":["openai_video","render"],
       "args":[{},{"status":"SUCCESS","data":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11,"internal":"private"},"usage_source":"local_tokenizer"}}],
       "expected":{"size":"1280x720","seconds":"5","usage":{"prompt_tokens":11},"usage_source":"local_tokenizer"}
@@ -139,7 +154,7 @@
     },
     {
       "name":"authenticated MP4 content","hook":"buildContentRequest",
-      "args":[{"artifactKey":"video","baseUrl":"https://gateway.example","upstreamTaskId":"video_123","clientRequest":{"method":"GET"},"apiKey":"test"}],
+      "args":[{"artifactKey":"video","baseUrl":"https://gateway.example","upstreamTaskId":"video_123","clientRequest":{"method":"GET"},"apiKey":"test","data":{"url_type":"public_object","url":"https://videos.example/media/example.mp4"}}],
       "expected":{"method":"GET","url":"https://gateway.example/v1/videos/video_123/content","headers":{"Authorization":"Bearer test"}}
     },
     {

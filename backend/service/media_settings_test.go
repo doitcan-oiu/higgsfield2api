@@ -76,8 +76,13 @@ func TestMediaSettingsProfilesAndAdminContract(t *testing.T) {
 			change["revision"] = view.Revision
 		}
 	}
+	for _, invalid := range []string{"http://bucket.example", "https://bucket.example/path", "https://user@bucket.example", "https://bucket.example/?q=x"} {
+		s3["public_object_url"] = invalid
+		update(400)
+	}
+	s3["public_object_url"] = "https://Objects.Example/"
 	update(200)
-	if view.Revision != 2 || view.PublicBaseURL != "https://media.example" || !view.ProxyImages || view.ProxyVideos || !view.S3.CredentialsConfigured {
+	if view.Revision != 2 || view.PublicBaseURL != "https://media.example" || view.S3.PublicObjectURL != "https://objects.example" || !view.ProxyImages || view.ProxyVideos || !view.S3.CredentialsConfigured {
 		t.Fatal("incorrect active settings")
 	}
 	current := func() (mediaSettings, mediaStorageProfile) {
@@ -98,6 +103,7 @@ func TestMediaSettingsProfilesAndAdminContract(t *testing.T) {
 	change["revision"] = int64(2)
 	s3["access_key"] = ""
 	s3["secret_key"] = ""
+	delete(s3, "public_object_url") // Older clients omit this property.
 	s3["endpoint"] = "https://different.example"
 	update(400)
 	if c, _ := current(); c.Revision != 2 || c.ProfileID != first.ProfileID {
@@ -106,7 +112,7 @@ func TestMediaSettingsProfilesAndAdminContract(t *testing.T) {
 	s3["endpoint"] = "https://s3.example"
 	s3["secret_key"] = "PRIVATE-FIXTURE-ROTATED"
 	update(200)
-	if c, p := current(); c.ProfileID != first.ProfileID || p.SecretKey != "PRIVATE-FIXTURE-ROTATED" || p.AccessKey != "PRIVATE-FIXTURE-ID" {
+	if c, p := current(); c.ProfileID != first.ProfileID || p.PublicObjectURL != "https://objects.example" || p.SecretKey != "PRIVATE-FIXTURE-ROTATED" || p.AccessKey != "PRIVATE-FIXTURE-ID" {
 		t.Fatal("credential rotation failed")
 	}
 	s3["bucket"] = "bucket-two"
@@ -114,7 +120,7 @@ func TestMediaSettingsProfilesAndAdminContract(t *testing.T) {
 	s3["secret_key"] = "PRIVATE-FIXTURE-SECRET2"
 	update(200)
 	second, _ := current()
-	if second.ProfileID == first.ProfileID {
+	if second.ProfileID == first.ProfileID || view.S3.PublicObjectURL != "" {
 		t.Fatal("overwrote previous destination")
 	}
 	old, err := db.mediaStorageProfile(ctx, first.ProfileID)
@@ -139,11 +145,36 @@ func TestMediaSettingsProfilesAndAdminContract(t *testing.T) {
 		t.Fatal("returning to historic bucket retained unrelated credentials")
 	}
 	read(call("GET", api, "", 200))
-	if !view.ProxyVideos || view.ProxyImages || view.S3.Bucket != "bucket-one" {
+	if !view.ProxyVideos || view.ProxyImages || view.S3.Bucket != "bucket-one" || view.S3.PublicObjectURL != "https://objects.example" {
 		t.Fatal("saved settings not reflected in fresh GET")
+	}
+	s3["public_object_url"] = ""
+	update(200)
+	if _, p := current(); p.PublicObjectURL != "" {
+		t.Fatal("explicitly clearing the public URL did not restore signed gateway links")
 	}
 	if log := call("GET", "/admin/api/logs?q=media.storage.updated", "", 200); !strings.Contains(log.Body.String(), "media.storage.updated") {
 		t.Fatal("no audit event for storage settings")
+	}
+}
+
+func TestPublicObjectURLMigration(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "media.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Preserve the previous installation's profile IDs and archived destinations.
+	if _, err = s.db.Exec(`ALTER TABLE media_storage_profiles DROP COLUMN public_object_url;
+		INSERT INTO media_storage_profiles(id,backend,endpoint,bucket,region) VALUES(2,'s3','https://s3.example','existing','auto')`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.initMediaSettings(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.mediaStorageProfile(t.Context(), 2)
+	if err != nil || p.Bucket != "existing" || p.PublicObjectURL != "" {
+		t.Fatalf("invalid migrated storage destination: bucket %q, public URL %q, err %v", p.Bucket, p.PublicObjectURL, err)
 	}
 }
 

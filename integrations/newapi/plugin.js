@@ -2,7 +2,7 @@ export const meta = {
   apiVersion: 1,
   key: "higgsfield2api",
   name: "Higgsfield2API",
-  version: "1.1.1",
+  version: "1.2.0",
   author: { name: "higgsfield2api" },
   description: { en: "Generate videos on a self-hosted Higgsfield gateway", zh: "通过自建 Higgsfield 网关生成视频" },
   // Rebuild this declaration from the gateway catalog when installing the plugin.
@@ -93,6 +93,12 @@ export const protocols = {
       const video = {};
       for (const field of ["seconds", "size", "error", "draft_id", "mime_type"]) {
         if (data[field] !== undefined) video[field] = data[field];
+      }
+      // Only the public bucket object is a permanent, credential-free link.
+      if (task.status === "SUCCESS" && data.url_type === "public_object"
+          && typeof data.url === "string" && /^https:\/\/[^/@?#\\\s]+\/[^?#\\\s]+$/.test(data.url)) {
+        video.url = data.url;
+        video.url_type = "public_object";
       }
       // Cached results from older gateways could include images in prompt_tokens.
       const tokens = data.usage?.prompt_tokens;

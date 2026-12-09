@@ -23,6 +23,7 @@ interface MediaConfig {
     region: string
     bucket: string
     path_style: boolean
+    public_object_url: string
     credentials_configured: boolean
   }
 }
@@ -43,6 +44,7 @@ function MediaForm({ initial, onSaved, reload }: {
   const [backend, setBackend] = useState<Backend>(initial.backend)
   const [publicURL, setPublicURL] = useState(initial.public_base_url)
   const [s3, setS3] = useState(initial.s3)
+  const [objectURL, setObjectURL] = useState<string>()
   const [accessKey, setAccessKey] = useState('')
   const [secretKey, setSecretKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -51,10 +53,17 @@ function MediaForm({ initial, onSaved, reload }: {
 
   const credentialsRequired = !initial.s3.credentials_configured ||
     s3.endpoint.trim().replace(/\/$/, '').toLowerCase() !== initial.s3.endpoint.toLowerCase()
+  const destinationChanged = s3.endpoint !== initial.s3.endpoint || s3.region !== initial.s3.region ||
+    s3.bucket !== initial.s3.bucket || s3.path_style !== initial.s3.path_style
+  const savedObjectURL = destinationChanged ? '' : initial.s3.public_object_url
   const dirty = images !== initial.proxy_images || videos !== initial.proxy_videos ||
     publicURL !== initial.public_base_url || backend !== initial.backend ||
-    (backend === 's3' && (s3.endpoint !== initial.s3.endpoint || s3.region !== initial.s3.region ||
-      s3.bucket !== initial.s3.bucket || s3.path_style !== initial.s3.path_style || !!accessKey || !!secretKey))
+    (backend === 's3' && (destinationChanged || (objectURL !== undefined && objectURL !== savedObjectURL) || !!accessKey || !!secretKey))
+
+  function changeDestination(change: Partial<MediaConfig['s3']>) {
+    setS3({ ...s3, ...change })
+    setObjectURL(undefined)
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault()
@@ -73,6 +82,7 @@ function MediaForm({ initial, onSaved, reload }: {
           bucket: s3.bucket.trim(),
           region: s3.region.trim(),
           path_style: s3.path_style,
+          public_object_url: objectURL?.trim(),
           access_key: accessKey,
           secret_key: secretKey,
         } } : {}),
@@ -112,19 +122,19 @@ function MediaForm({ initial, onSaved, reload }: {
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="media-endpoint">S3 Endpoint</Label>
               <Input id="media-endpoint" type="url" required autoCapitalize="none" spellCheck={false}
-                value={s3.endpoint} onChange={(e) => setS3({ ...s3, endpoint: e.target.value })}
+                value={s3.endpoint} onChange={(e) => changeDestination({ endpoint: e.target.value })}
                 placeholder="https://s3.us-east-1.amazonaws.com" />
               <p className="text-xs text-muted-foreground">填写服务端点和独立的 Bucket 名称。支持 AWS S3、Cloudflare R2、阿里云 OSS 和 MinIO 等兼容服务。</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="media-bucket">Bucket</Label>
               <Input id="media-bucket" required autoCapitalize="none" spellCheck={false} value={s3.bucket}
-                onChange={(e) => setS3({ ...s3, bucket: e.target.value })} />
+                onChange={(e) => changeDestination({ bucket: e.target.value })} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="media-region">签名区域（Region）</Label>
               <Input id="media-region" required placeholder="us-east-1" autoCapitalize="none" spellCheck={false} value={s3.region}
-                onChange={(e) => setS3({ ...s3, region: e.target.value })} />
+                onChange={(e) => changeDestination({ region: e.target.value })} />
               <p className="text-xs text-muted-foreground">使用服务商提供的 Region。R2 可填 auto。</p>
             </div>
             <div className="space-y-2">
@@ -146,7 +156,14 @@ function MediaForm({ initial, onSaved, reload }: {
                 <Label htmlFor="media-path-style">路径式寻址（Path Style）</Label>
                 <p className="text-xs text-muted-foreground">MinIO 等服务可开启。阿里云 OSS 使用默认的虚拟主机寻址。</p>
               </div>
-              <Switch id="media-path-style" checked={s3.path_style} onCheckedChange={(v) => setS3({ ...s3, path_style: v })} />
+              <Switch id="media-path-style" checked={s3.path_style} onCheckedChange={(v) => changeDestination({ path_style: v })} />
+            </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="media-object-url">对象存储公网地址</Label>
+              <Input id="media-object-url" type="url" autoCapitalize="none" spellCheck={false}
+                value={objectURL ?? savedObjectURL} onChange={(e) => setObjectURL(e.target.value)}
+                placeholder={destinationChanged ? '留空沿用此目的地已保存的设置' : 'https://pub-example.r2.dev'} />
+              <p className="text-xs text-muted-foreground">填写已开放读取的 Bucket HTTPS 根地址，可用 R2 的 r2.dev 地址或自定义域名。持有直链即可读取，无固定到期时间。未配置公网地址时使用网关签名链接。</p>
             </div>
           </div>
         )}
@@ -154,7 +171,7 @@ function MediaForm({ initial, onSaved, reload }: {
           <Label htmlFor="media-public-url">网关分享地址</Label>
           <Input id="media-public-url" type="url" placeholder="https://media.example.com" autoCapitalize="none"
             spellCheck={false} value={publicURL} onChange={(e) => setPublicURL(e.target.value)} />
-          <p className="text-xs text-muted-foreground">填写接收方可以访问的网关域名。留空时使用本次请求的地址。</p>
+          <p className="text-xs text-muted-foreground">使用网关签名链接时的访问地址。留空时使用本次请求的地址。</p>
         </div>
       </fieldset>
       {error && <ErrorBox message={error} />}
@@ -174,7 +191,7 @@ export function MediaSettings() {
     <Card className="min-w-0">
       <CardHeader>
         <CardTitle><h2 className="flex items-center gap-2"><HardDrive className="size-4" />媒体代理与存储</h2></CardTitle>
-        <CardDescription>开启后，新完成的对应任务会保存一份媒体文件，分享时使用网关链接。</CardDescription>
+        <CardDescription>开启后，新完成的对应任务会保存一份媒体文件用于分享。</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {saved && current === saved && <Success>媒体代理设置已保存。</Success>}

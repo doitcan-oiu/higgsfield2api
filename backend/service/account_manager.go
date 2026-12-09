@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"higgsfield2api/backend/internal/errtext"
 	"higgsfield2api/backend/internal/workerlogin"
 )
 
@@ -108,6 +109,7 @@ func (m *accountManager) LoginStatus(ctx context.Context, id string) (loginInfo,
 	}
 	var info loginInfo
 	err = w.call(ctx, "GET", "/internal/account/login", nil, &info)
+	info.Message = errtext.Public(info.Message)
 	if err == nil && info.AuthorizeURL != "" {
 		state, parseErr := workerlogin.AuthorizationState(info.AuthorizeURL)
 		m.mu.Lock()
@@ -139,6 +141,7 @@ func (m *accountManager) StartLogin(ctx context.Context, id string) (loginInfo, 
 	defer cancel()
 	var info loginInfo
 	err = w.call(callCtx, "POST", "/internal/account/login", nil, &info)
+	info.Message = errtext.Public(info.Message)
 	if err == nil && !info.Active() {
 		m.finish(id, lease, info.Status)
 		m.ended(id, done)
@@ -267,7 +270,7 @@ func (m *accountManager) Callback() http.Handler {
 		err = m.completeCallback(r.Context(), "", reply)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if err != nil {
-			http.Error(w, "Higgsfield authorization did not complete. Check the account in the dashboard.", 400)
+			http.Error(w, "Authorization did not complete. Check the account in the dashboard.", 400)
 			return
 		}
 		msg := "已收到授权。请关闭此窗口并返回管理台，网关会检查此账号的计费工作区。"

@@ -95,7 +95,7 @@ func (p *input) validate() error {
 		p.Model = "seedance_2_5"
 	}
 	if p.Model == retiredVideoModel {
-		return errors.New("Higgsfield 已停用 seedance1_5。请明确选择替代模型 seedance_2_5 或通过 GET /v1/models 查看可用模型。")
+		return errors.New("模型 seedance1_5 已停用。请明确选择替代模型 seedance_2_5 或通过 GET /v1/models 查看可用模型。")
 	}
 	if err := validateNativeModel(p.Model); err != nil {
 		return err

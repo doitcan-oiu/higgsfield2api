@@ -156,6 +156,18 @@ func TestConsoleSessionDataAndLiveSettings(t *testing.T) {
 	if !strings.Contains(events, "proxy.updated") || strings.Contains(events, "proxy-test-") || strings.Contains(events, "proxy.test") {
 		t.Fatal("proxy audit events missing or disclosing proxy details")
 	}
+	// Bypass current writers to simulate error text persisted by an older gateway.
+	if _, err = db.db.Exec(`UPDATE jobs SET error='Higgsfield timed out' WHERE id='video_1';
+		INSERT INTO admin_events(event_time,level,event,message) VALUES(1,'warn','poll.retry','HIGGSFIELD timed out');
+		UPDATE media_archives SET failures=1,last_error='Higgsfield timed out' WHERE job_id='video_1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/admin/api/jobs", "/admin/api/logs?q=poll.retry", "/admin/api/jobs/video_1/media", "/admin/api/overview"} {
+		body := call("GET", path, "", "", 200).Body.String()
+		if !strings.Contains(body, "timed out") || strings.Contains(strings.ToLower(body), "higgsfield") {
+			t.Errorf("%s did not return a neutral historical error", path)
+		}
+	}
 	call("GET", "/admin/api/logs?limit=5000", "", "", 400)
 	call("DELETE", "/admin/api/session", "", "", 200)
 	call("GET", "/admin/api/overview", "", "", 401)

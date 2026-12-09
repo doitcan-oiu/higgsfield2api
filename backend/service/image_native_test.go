@@ -46,6 +46,21 @@ func TestImageNativeGenerationKeepsResponseContract(t *testing.T) {
 	}
 }
 
+func TestGPTImage26QualityWith2KSize(t *testing.T) {
+	s := newImageGatewayFixture(t, "gpt_image_2_6")
+	for _, tc := range []struct{ fields, quality string }{
+		{`"quality":"high"`, "high"},
+		{`"params":{"quality":"medium","resolution":"2k"}`, "medium"},
+	} {
+		body := `{"model":"gpt_image_2_6","prompt":"lake","size":"2048x1152","output_format":"png","n":1,` + tc.fields + `}`
+		s.request("POST", "/v1/images/generations", "owner-key", http.Header{"Content-Type": {"application/json"}}, strings.NewReader(body), 200)
+		params := <-s.params
+		if params["size"] != "2048x1152" || params["resolution"] != "2k" || params["quality"] != tc.quality {
+			t.Fatalf("unexpected generation parameters: %#v", params)
+		}
+	}
+}
+
 func TestImageNativeJSONMediaWithoutPrompt(t *testing.T) {
 	s := newImageGatewayFixture(t, "native_upscaler")
 	body, err := json.Marshal(map[string]any{

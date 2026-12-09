@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"strings"
-	"time"
 )
 
 type imageFields struct {
@@ -332,17 +330,11 @@ func (g *gateway) respondImage(w http.ResponseWriter, r *http.Request, p project
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	if o.response == "url" {
-		if _, err := g.store.awaitMedia(r.Context(), j, 90*time.Second); err != nil {
-			archiveResponseError(w, err)
-			return
-		}
-		settings, err := g.store.mediaSettings(r.Context())
+		link, err := g.imageResponseURL(r, j, o)
 		if err != nil {
 			archiveResponseError(w, err)
 			return
 		}
-		exp := time.Now().Add(time.Hour).Unix()
-		link := imageDownloadURL(r, p.ID, j.ID, o, exp, sha256.Sum256([]byte(bearer(r))), settings.PublicBaseURL)
 		writeJSON(w, 200, map[string]any{"created": j.CreatedAt, "data": []map[string]string{{"url": link}}})
 		return
 	}

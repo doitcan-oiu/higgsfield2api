@@ -20,6 +20,21 @@ export function dateTime(epoch: number, short = false) {
 }
 export const number = (v: number) => new Intl.NumberFormat('zh-CN').format(v)
 
+export function duration(totalSeconds: number, samples = 1) {
+  if (!samples || !Number.isFinite(totalSeconds) || totalSeconds < 0) return '—'
+  const seconds = Math.round(totalSeconds / samples)
+  if (seconds < 60) return seconds + ' 秒'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return minutes + ' 分 ' + (seconds % 60) + ' 秒'
+  return Math.floor(minutes / 60) + ' 小时 ' + (minutes % 60) + ' 分'
+}
+
+export function jobDuration(job: Job, now = Math.floor(Date.now() / 1000)) {
+  if (!job.created_at || job.created_at < 0) return '—'
+  const end = job.status === 'queued' || job.status === 'in_progress' ? now : job.completed_at
+  return duration(end - job.created_at)
+}
+
 export function accountName(account: { name?: string; email?: string; id?: string }) {
   return account.name?.trim() || account.email?.trim() || account.id || 'Higgsfield 账号'
 }

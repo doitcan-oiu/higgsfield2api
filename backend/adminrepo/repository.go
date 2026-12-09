@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"higgsfield2api/backend/internal/errtext"
 )
 
 type Repository struct{ db *sql.DB }
@@ -198,6 +200,7 @@ func (r *Repository) Jobs(ctx context.Context, f Filters) (Page[Job], error) {
 	return list(ctx, r.db, f, "jobs", columns, "status", "created_at DESC,id DESC", "id owner_id model", func(rows *sql.Rows) (Job, error) {
 		var j Job
 		err := rows.Scan(&j.ID, &j.OwnerID, &j.AccountID, &j.Kind, &j.Model, &j.Seconds, &j.Size, &j.Status, &j.Progress, &j.CreatedAt, &j.CompletedAt, &j.Error, &j.CreditsUsed)
+		j.Error = errtext.Public(j.Error)
 		return j, err
 	})
 }
@@ -210,6 +213,9 @@ func (r *Repository) Events(ctx context.Context, f Filters) (Page[Event], error)
 	return list(ctx, r.db, f, "admin_events", columns, "level", "id DESC", "event message account_id job_id", func(rows *sql.Rows) (Event, error) {
 		var e Event
 		err := rows.Scan(&e.ID, &e.Time, &e.Level, &e.Event, &e.Message, &e.AccountID, &e.JobID, &e.JobStatus, &e.CreditsUsed)
+		if e.Level == "warn" || e.Level == "error" {
+			e.Message = errtext.Public(e.Message)
+		}
 		return e, err
 	})
 }

@@ -230,7 +230,7 @@ export function AccountDetailPanel({
                 </dt>
                 <dd>{d.mcp_unlim_models?.length ? (
                   <ModelList models={d.mcp_unlim_models.map(id => ({ id, name: d.mcp_unlim_model_names?.[id] || modelName(id) }))} />
-                ) : (d.mcp_unlim_models ? '暂无匹配模型' : 'Higgsfield 未返回逐项模型清单')}</dd>
+                ) : (d.mcp_unlim_models ? '暂无匹配模型' : '暂未获取逐项模型清单')}</dd>
               </div>
             )}
             {d.mcp_unlim_audio_models && d.mcp_unlim_audio_models.length > 0 && (
@@ -247,7 +247,7 @@ export function AccountDetailPanel({
                 <div className="space-y-1">
                   <h3 className="text-sm font-medium">订阅试用标记</h3>
                   <p className="text-xs text-muted-foreground">
-                    {d.subscription_trial_source === 'manual' ? '管理员已标记。' : 'Higgsfield 未提供订阅试用状态。'}
+                    {d.subscription_trial_source === 'manual' ? '管理员已标记。' : '暂未获取订阅试用状态。'}
                     标记生效后，公共账号池只会为匹配的任务尝试使用此工作区的 Unlimited 权益。实际可用性由 Higgsfield 确认。
                   </p>
                   {d.subscription_trial_source === 'manual' && d.subscription_trial_expires_at ? (

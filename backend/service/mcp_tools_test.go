@@ -169,12 +169,41 @@ func TestMCPImageInvalidArgument(t *testing.T) {
 	params := map[string]any{"model": "gpt_image_2_6", "size": "2048x2048"}
 	id, err := engine.submitGeneration(context.Background(), "generate_image", params, false)
 	var failure *UpstreamError
-	if id != "" || !errors.As(err, &failure) || failure.Status != http.StatusBadRequest || failure.Uncertain || failure.Message != "Higgsfield MCP 拒绝了当前请求参数。" {
+	if id != "" || !errors.As(err, &failure) || failure.Status != http.StatusBadRequest || failure.Uncertain || failure.Message != "图片尺寸超过所选分辨率档位，请检查 size 和 resolution。" {
 		t.Fatalf("unexpected invalid argument response: id=%q err=%+v", id, failure)
 	}
 	id, err = engine.submitGeneration(context.Background(), "generate_image", params, false)
 	if id != "job-123" || err != nil {
 		t.Fatalf("lost receipt accompanying INVALID_ARGUMENT: id=%q err=%v", id, err)
+	}
+}
+
+func TestMCPImageValidationErrorEnvelopes(t *testing.T) {
+	for _, tc := range []struct {
+		name, structured, text string
+		status                 int
+	}{
+		{"nested code", `{"error":{"code":"INVALID_ARGUMENT","message":"bad quality"}}`, "", 400},
+		{"error string", `{"error":"INVALID_ARGUMENT"}`, "", 400},
+		{"separate JSON error", `{"error":"tool failed"}`, `{"error":{"code":-32602}}`, 400},
+		{"SDK text", `{"error":"tool failed"}`, "Input validation error: quality is not an allowed value", 400},
+		{"echoed code", `{"error":"tool failed","params":{"prompt":"INVALID_ARGUMENT"}}`, "", 502},
+		{"output validation", `{"error":"tool failed"}`, "Output validation error: missing result", 502},
+		{"conflicting receipts", `{"error":{"code":"INVALID_ARGUMENT"},"job_id":"a"}`, `{"job_id":"b"}`, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, fixture := mcpFixture(t, "Plus", "object")
+			rpc := &refusalRPC{toolFixture: fixture, reply: mcpResult{StructuredContent: json.RawMessage(tc.structured), IsError: true}}
+			if tc.text != "" {
+				rpc.reply.Content = []mcpContent{{Type: "text", Text: tc.text}}
+			}
+			engine.rpc = rpc
+			_, err := engine.submitGeneration(context.Background(), "generate_image", map[string]any{"model": "gpt_image_2_6", "quality": "high"}, false)
+			var failure *UpstreamError
+			if !errors.As(err, &failure) || failure.Status != tc.status || failure.Uncertain != (tc.status == 502) || rpc.calls != 1 {
+				t.Fatalf("unexpected submission outcome: calls=%d err=%+v", rpc.calls, failure)
+			}
+		})
 	}
 }
 

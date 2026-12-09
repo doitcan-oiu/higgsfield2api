@@ -92,6 +92,45 @@ func resultObject(r mcpResult) toolObject {
 	return nil
 }
 
+func invalidInputMessage(message string) bool {
+	message = strings.ToLower(strings.TrimSpace(message))
+	return message == "invalid_argument" || strings.HasPrefix(message, "input validation error:") || strings.HasPrefix(message, "mcp error -32602:")
+}
+
+// MCP can report input validation in structuredContent or a separate error
+// block. Only inspect explicit error fields, never the echoed request params.
+func invalidToolArguments(o toolObject, result mcpResult) bool {
+	classify := func(fields toolObject) bool {
+		detail := fields.object("error")
+		for _, scope := range []toolObject{fields, detail} {
+			if scope.text("error_code", "code") == "INVALID_ARGUMENT" || string(scope["code"]) == "-32602" {
+				return true
+			}
+		}
+		return invalidInputMessage(fields.text("error")) || invalidInputMessage(detail.text("message")) ||
+			(result.IsError && invalidInputMessage(fields.text("message", "error_message")))
+	}
+	if classify(o) {
+		return true
+	}
+	if !result.IsError && (o["error"] == nil || string(o["error"]) == "null") {
+		return false
+	}
+	for _, block := range result.Content {
+		if block.Type != "text" {
+			continue
+		}
+		if result.IsError && invalidInputMessage(block.Text) {
+			return true
+		}
+		var fields toolObject
+		if json.Unmarshal([]byte(block.Text), &fields) == nil && classify(fields) {
+			return true
+		}
+	}
+	return false
+}
+
 // Never surface raw tool output; it can contain user info, prompts, signed URLs
 // or billing links. A server request for an interactive recovery is not consent.
 func toolRefusal(o toolObject, r mcpResult, submit bool) error {
@@ -193,7 +232,7 @@ func (m *mcpEngine) invokeChecked(ctx context.Context, name string, args map[str
 	if usesUnlimited {
 		unlimitedMessage = unlimitedRefusal(o, result)
 	}
-	invalidArgument := o.text("error_code") == "INVALID_ARGUMENT"
+	invalidArgument := invalidToolArguments(o, result)
 	if invalidArgument || unlimitedMessage != "" || result.IsError || (o["error"] != nil && string(o["error"]) != "null") || o.text("recovery_tool") != "" || o.text("upgrade_url") != "" {
 		// An explicit job receipt wins: a partially accepted operation must stay
 		// pinned and be polled, even if the tool also reports a warning.
@@ -210,7 +249,17 @@ func (m *mcpEngine) invokeChecked(ctx context.Context, name string, args map[str
 			}
 		}
 		if invalidArgument {
-			return nil, toolFailure(http.StatusBadRequest, "Higgsfield MCP 拒绝了当前请求参数。", false)
+			message := "请求参数未通过校验。"
+			if name == "generate_image" {
+				reason := o.text("error", "message", "error_message")
+				if reason == "" {
+					reason = o.object("error").text("message")
+				}
+				if strings.HasPrefix(reason, "size ") && strings.Contains(reason, " exceeds the ") && strings.Contains(reason, " resolution tier") {
+					message = "图片尺寸超过所选分辨率档位，请检查 size 和 resolution。"
+				}
+			}
+			return nil, toolFailure(http.StatusBadRequest, message, false)
 		}
 		return nil, toolRefusal(o, result, submit)
 	}

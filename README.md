@@ -103,7 +103,7 @@ id=$(printf '%s' "$job" | jq -er .id)
 curl -fsS "$base/v1/videos/$id" -H "Authorization: Bearer $key" | jq
 ```
 
-状态为 `completed` 后下载：
+启用媒体存储时，完成的任务会在 `url` 中返回下载地址。配置对象存储公网地址后，客户端直接 GET 该 URL 即可从桶下载，无需附带网关密钥。也可以通过网关的内容接口下载：
 
 ```sh
 curl --fail -sS "$base/v1/videos/$id/content" \
@@ -158,7 +158,7 @@ curl --fail-with-body -sS "$base/v1/images/generations" \
   -d '{"model":"gpt-image-2","prompt":"群山间的湖泊，清晨薄雾","size":"1024x1024","n":1,"response_format":"url"}'
 ```
 
-返回 `data[0].url`，可直接下载，有效期 1 小时。省略 `response_format` 时返回 `data[0].b64_json`。图片请求会等待生成完成，客户端需允许足够长的等待时间。
+返回 `data[0].url`，默认是有效期 1 小时的网关签名链接。配置对象存储公网地址后，已转存图片可返回无固定到期时间的桶对象链接。省略 `response_format` 时返回 `data[0].b64_json`。图片请求会等待生成完成，客户端需允许足够长的等待时间。
 
 模型、画质、尺寸和可用素材角色见当前项目的 `GET /v1/models`。例如可在 `params` 中传入模型支持的 `resolution`、`seed` 或 `output_format`。顶层 `response_format` 决定响应使用链接或 Base64。
 
@@ -180,3 +180,9 @@ curl --fail-with-body -sS "$base/v1/images/edits" \
 ```
 
 同样返回 `data[0].url`。
+
+### 使用 R2 直接下载成品
+
+在管理台的「媒体代理与存储」选择「S3 兼容对象存储」，开启所需的图片或视频代理。S3 Endpoint 填账号的 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`，Bucket 单填桶名，Region 填 `auto`，开启路径式寻址。将已开放读取的桶根地址填入「对象存储公网地址」，例如绑定到桶的 `https://media.example.com`。Cloudflare 的 `r2.dev` 开发地址也可用于测试。「网关分享地址」可留空。
+
+新完成的媒体由网关转存一次。图片生成和编辑传 `"response_format":"url"`，视频读取已完成任务响应中的 `url`。当视频的 `url_type` 为 `public_object` 时，该链接可直接从对象存储读取。需要转换输出尺寸或文件格式的图片会先将对应的成品保存到桶。持有公网对象链接的人可以下载，直到对象被删除或关闭其公开访问。历史 SVG 若缺少安全下载头，仍使用网关签名链接。

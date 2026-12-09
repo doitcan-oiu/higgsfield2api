@@ -56,6 +56,8 @@ curl --fail -sS "$NEWAPI_URL/v1/videos/$video_id/content" \
 
 如需查看媒体响应头，用同一地址和令牌发 `HEAD` 请求。插件为查询和二进制下载自动附加渠道的项目密钥。成员始终使用 New API 返回的公开任务 ID。
 
+安装 1.2.0 版插件，启用网关视频转存并配置 R2 或 S3 的 Bucket 公网地址后，视频归档成功时，`GET /v1/videos/$video_id` 的 JSON 会包含 `url_type: "public_object"` 和 `url`。直接打开或下载该 `url` 即从对象存储读取原始文件，无需附加任何令牌。已在 New API 完成的历史任务读取当时保存的网关响应；响应中缺少公开对象地址时，可使用上面的 `/content` 下载入口。
+
 ## 本地检查
 
 支持插件命令的 New API 可直接编译插件并重放 [fixtures.json](fixtures.json) 中的样例。这些样例使用虚拟数据，覆盖提交、图片引用、模型映射、扣费用量、状态和带鉴权的下载请求。

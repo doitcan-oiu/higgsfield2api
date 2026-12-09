@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -58,11 +58,15 @@ func mediaObjectError(ctx context.Context, err error) error {
 	return errors.New("object storage request failed")
 }
 
-func putS3Media(ctx context.Context, profile mediaStorageProfile, key string, f *os.File, typ string, size int64) error {
-	_, err := mediaS3Client(profile).PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(profile.Bucket), Key: aws.String(key), Body: f,
+func putS3Media(ctx context.Context, profile mediaStorageProfile, key string, body io.ReadSeeker, typ string, size int64) error {
+	input := &s3.PutObjectInput{
+		Bucket: aws.String(profile.Bucket), Key: aws.String(key), Body: body,
 		ContentType: aws.String(typ), ContentLength: aws.Int64(size),
-	})
+	}
+	if typ == "image/svg+xml" || typ == "application/zip" {
+		input.ContentDisposition = aws.String("attachment")
+	}
+	_, err := mediaS3Client(profile).PutObject(ctx, input)
 	if err != nil {
 		return mediaObjectError(ctx, err)
 	}

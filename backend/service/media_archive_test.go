@@ -171,6 +171,54 @@ func TestMediaArchiveRestartShareAndOfflineDelivery(t *testing.T) {
 	}
 }
 
+func TestPublicBucketVideoResultAndShare(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, err = s.db.Exec(`INSERT INTO media_storage_profiles(id,backend,bucket,public_object_url) VALUES
+		(2,'s3','first','https://media.example'),(3,'s3','second','https://other.example');
+		UPDATE media_settings SET profile_id=2, proxy_videos=1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := completedMediaJob(t, s, "video", "video_public")
+	g := gateway{store: s, projects: map[[32]byte]project{sha256.Sum256([]byte("app-key")): {ID: "demo"}}}
+	getVideo := func() map[string]any {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/videos/"+j.ID, nil)
+		r.Header.Set("Authorization", "Bearer app-key")
+		w := httptest.NewRecorder()
+		g.handler().ServeHTTP(w, r)
+		var result map[string]any
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("video: %d %s", w.Code, w.Body)
+		}
+		return result
+	}
+	if result := getVideo(); result["status"] != "in_progress" || result["url"] != nil {
+		t.Fatal("published before archival", result)
+	}
+	if _, err := s.db.Exec(`UPDATE media_settings SET profile_id=3;
+		UPDATE media_archives SET ready=1,object_key='video/abc.webm',content_type='video/webm' WHERE job_id=?`, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	const direct = "https://media.example/video/abc.webm"
+	if result := getVideo(); result["url"] != direct || result["url_type"] != "public_object" || result["expires_at"] != nil || result["mime_type"] != "video/webm" {
+		t.Fatal("incorrect public video result", result)
+	}
+	c := console{g: &g}
+	mux := http.NewServeMux()
+	c.mediaShareRoutes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/admin/api/jobs/"+j.ID+"/share", nil))
+	var link mediaShare
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &link) != nil || link.URL != direct || link.URLType != "public_object" || link.ExpiresAt != 0 {
+		t.Fatalf("incorrect admin share: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestMediaArchiveHistoricalSelectionAndRetry(t *testing.T) {
 	ctx := context.Background()
 	s, err := openStore(filepath.Join(t.TempDir(), "jobs.db"))

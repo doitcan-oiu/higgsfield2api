@@ -143,6 +143,26 @@ func TestLocalMediaStore(t *testing.T) {
 	}
 }
 
+func TestPublicSVGDownload(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.Header.Get("Content-Disposition") != "attachment" || r.Header.Get("Content-Type") != "image/svg+xml" {
+			t.Error("public SVG did not carry download metadata")
+		}
+		w.Header().Set("ETag", `"stored"`)
+	}))
+	defer server.Close()
+	p := mediaStorageProfile{Backend: "s3", Endpoint: server.URL, Region: "auto", Bucket: "fixture", PathStyle: true,
+		AccessKey: "fixture-id", SecretKey: "fixture-secret", PublicObjectURL: "https://media.example"}
+	const key = "image/art.download.svg"
+	err := putMedia(context.Background(), p, "", key, stagedMedia(t, []byte("<svg/>")), "image/svg+xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if objectPublicURL(p, key) != "https://media.example/"+key || objectPublicURL(p, "image/legacy.svg") != "" {
+		t.Fatal("incorrect direct link for SVG download")
+	}
+}
+
 func TestS3MediaStore(t *testing.T) {
 	data := []byte("abcdef")
 	var received []byte

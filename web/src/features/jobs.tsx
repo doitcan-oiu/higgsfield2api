@@ -31,7 +31,7 @@ import {
   type JobKind,
   type Page,
 } from '@/lib/api'
-import { accountName, dateTime, jobCredits, jobLabels, modelName } from '@/lib/display'
+import { accountName, dateTime, jobCredits, jobDuration, jobLabels, modelName } from '@/lib/display'
 const kindLabels = { image: '图片任务', video: '视频任务' } as const
 
 interface JobMedia {
@@ -39,6 +39,11 @@ interface JobMedia {
   backend?: 'local' | 's3'
   attempts: number
   message?: string
+}
+
+interface ShareLink {
+  url: string
+  expires_at?: number
 }
 
 const archiveLabels: Record<JobMedia['status'], string> = {
@@ -52,7 +57,7 @@ const archiveLabels: Record<JobMedia['status'], string> = {
 function JobShare({ jobID }: { jobID: string }) {
   const path = '/jobs/' + encodeURIComponent(jobID)
   const media = useResource<JobMedia>(path + '/media', 10000)
-  const [link, setLink] = useState<{ url: string; expires_at: number } | null>(null)
+  const [link, setLink] = useState<ShareLink | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [copyHint, setCopyHint] = useState('')
@@ -62,7 +67,7 @@ function JobShare({ jobID }: { jobID: string }) {
     setMessage('')
     setCopyHint('')
     try {
-      const result = await request<{ url: string; expires_at: number }>(path + '/share', 'POST')
+      const result = await request<ShareLink>(path + '/share', 'POST')
       setLink(result)
     } catch (e) {
       setMessage(errorMessage(e))
@@ -99,7 +104,7 @@ function JobShare({ jobID }: { jobID: string }) {
         {media.data && media.data.status !== 'off' && (
           <Button variant="outline" size="sm" onClick={share} disabled={busy}>
             <Link2 />
-            {busy ? '正在获取…' : link ? '更新链接' : '获取分享链接'}
+            {busy ? '正在获取…' : link ? '重新获取链接' : '获取分享链接'}
           </Button>
         )}
       </div>
@@ -126,7 +131,7 @@ function JobShare({ jobID }: { jobID: string }) {
             </Button>
           </div>
           <p role="status" className="text-xs text-muted-foreground">
-            {copyHint || '有效至 ' + dateTime(link.expires_at)}
+            {copyHint || (link.expires_at ? '有效至 ' + dateTime(link.expires_at) : '公开直链，无固定到期时间。')}
           </p>
         </>
       )}
@@ -225,6 +230,7 @@ export function JobsTable({
               <TableHead>模型</TableHead>
               <TableHead>执行账号</TableHead>
               <TableHead>状态</TableHead>
+              <TableHead className="text-end" title="从任务创建起算，包含排队时间">生成耗时</TableHead>
               <TableHead className="text-end">实际消耗</TableHead>
               <TableHead>创建时间</TableHead>
               <TableHead>
@@ -256,6 +262,7 @@ export function JobsTable({
                 <TableCell>
                   <Badge value={j.status}>{jobLabels[j.status] || j.status}</Badge>
                 </TableCell>
+                <TableCell className="text-end tabular-nums">{jobDuration(j)}</TableCell>
                 <TableCell className="text-end tabular-nums">{jobCredits(j)}</TableCell>
                 <TableCell className="font-mono text-xs tabular-nums">
                   {dateTime(j.created_at, true)}
@@ -314,6 +321,7 @@ export function JobsTable({
                   ['进度', current.progress + '%'],
                   ['创建时间', dateTime(current.created_at)],
                   ['结束时间', dateTime(current.completed_at)],
+                  ['生成耗时', jobDuration(current)],
                 ].map(([k, v]) => (
                   <div key={k}>
                     <dt>{k}</dt>

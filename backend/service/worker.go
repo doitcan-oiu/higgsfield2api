@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"higgsfield2api/backend/internal/errtext"
 )
 
 const maxImage = 10 << 20
@@ -43,7 +45,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func apiError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]any{"error": map[string]string{"type": code, "code": code, "message": msg}})
+	writeJSON(w, status, map[string]any{"error": map[string]string{"type": code, "code": code, "message": errtext.Public(msg)}})
 }
 func bearer(r *http.Request) string {
 	s := strings.Fields(r.Header.Get("Authorization"))
