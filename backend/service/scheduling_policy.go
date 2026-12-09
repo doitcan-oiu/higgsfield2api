@@ -43,10 +43,11 @@ func (s *Store) migrateScheduling() error {
 		"credits_check_after": "INTEGER NOT NULL DEFAULT 0",
 		// Legacy prompt_tokens also counted reference images. Leave the text
 		// count NULL for those rows, as the original prompts were not stored.
-		"text_prompt_tokens": "INTEGER CHECK(text_prompt_tokens >= 0)",
-		"is_draft":           "INTEGER NOT NULL DEFAULT 0",
-		"job_workspace_id":   "TEXT NOT NULL DEFAULT ''",
-		"mime_type":          "TEXT NOT NULL DEFAULT ''",
+		"text_prompt_tokens":   "INTEGER CHECK(text_prompt_tokens >= 0)",
+		"is_draft":             "INTEGER NOT NULL DEFAULT 0",
+		"job_workspace_id":     "TEXT NOT NULL DEFAULT ''",
+		"mime_type":            "TEXT NOT NULL DEFAULT ''",
+		"image_requested_size": "TEXT NOT NULL DEFAULT ''",
 	} {
 		var count int
 		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('jobs') WHERE name=?", column).Scan(&count); err != nil {

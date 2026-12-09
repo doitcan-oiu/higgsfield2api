@@ -160,6 +160,24 @@ func TestMCPAdapterAccountReadiness(t *testing.T) {
 	}
 }
 
+func TestMCPImageInvalidArgument(t *testing.T) {
+	engine, fixture := mcpFixture(t, "Plus", "object")
+	fixture.answers["generate_image"] = []string{
+		`{"error":"size 2048x2048 exceeds the 1k resolution tier","error_code":"INVALID_ARGUMENT"}`,
+		`{"error_code":"INVALID_ARGUMENT","job_id":"job-123"}`,
+	}
+	params := map[string]any{"model": "gpt_image_2_6", "size": "2048x2048"}
+	id, err := engine.submitGeneration(context.Background(), "generate_image", params, false)
+	var failure *UpstreamError
+	if id != "" || !errors.As(err, &failure) || failure.Status != http.StatusBadRequest || failure.Uncertain || failure.Message != "Higgsfield MCP 拒绝了当前请求参数。" {
+		t.Fatalf("unexpected invalid argument response: id=%q err=%+v", id, failure)
+	}
+	id, err = engine.submitGeneration(context.Background(), "generate_image", params, false)
+	if id != "job-123" || err != nil {
+		t.Fatalf("lost receipt accompanying INVALID_ARGUMENT: id=%q err=%v", id, err)
+	}
+}
+
 type assetTransport func(*http.Request) (*http.Response, error)
 
 func (f assetTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

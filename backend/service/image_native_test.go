@@ -16,6 +16,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"higgsfield2api/backend/adminrepo"
 )
 
 func TestImageNativeGenerationKeepsResponseContract(t *testing.T) {
@@ -99,17 +101,26 @@ func TestImageNativeMultipartRoleFiles(t *testing.T) {
 
 func TestImageNativeSizeIsNotAResponseTransform(t *testing.T) {
 	for _, tc := range []struct {
-		name, model, fields, size string
-		aspect                    any
+		name, model, fields, logSize string
+		size, resolution, aspect     any
 	}{
-		{"new_top_level", "gpt_image_2_6", `"size":"1536x1024"`, "1536x1024", nil},
-		{"new_params", "gpt_image_2_6", `"params":{"size":"1024x1024","aspect_ratio":"16:9"}`, "1024x1024", "16:9"},
-		{"legacy_native", "gpt_image_2", `"params":{"size":"1536x1024"}`, "1536x1024", nil},
-		{"explicit_auto", "gpt_image_2_6", `"params":{"size":"auto"}`, "auto", nil},
+		{"new_top_level", "gpt_image_2_6", `"size":"1536x1024"`, "1536x1024", "1536x1024", "2k", nil},
+		{"new_params", "gpt_image_2_6", `"params":{"size":"1024x1024","aspect_ratio":"16:9"}`, "1024x1024", "1024x1024", nil, "16:9"},
+		{"2k_square", "image_2_6", `"size":"2048x2048"`, "2048x2048", "2048x2048", "2k", nil},
+		{"4k_portrait", "gpt_image_2_6", `"params":{"size":"1440x2560"}`, "1440x2560", "1440x2560", "4k", nil},
+		{"size_tier", "gpt_image_2_6", `"size":"2K","aspect_ratio":"1:1"`, "2K", nil, "2k", "1:1"},
+		{"explicit_tier", "gpt_image_2_6", `"size":"2048x2048","resolution":"4K"`, "2048x2048", "2048x2048", "4k", nil},
+		{"legacy_native", "gpt_image_2", `"params":{"size":"1536x1024"}`, "1536x1024", "1536x1024", nil, nil},
+		{"explicit_auto", "gpt_image_2_6", `"params":{"size":"auto"}`, "auto", "auto", nil, nil},
+		{"resolution_ratio", "native_image_model", `"params":{"resolution":"2K","aspect_ratio":"1:1"}`, "2K · 1:1", nil, "2K", "1:1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newImageGatewayFixture(t, tc.model)
-			body := `{"model":"` + tc.model + `","prompt":"lake",` + tc.fields + `}`
+			upstreamModel := tc.model
+			if tc.model == "image_2_6" {
+				upstreamModel = "gpt_image_2_6"
+			}
+			s := newImageGatewayFixture(t, upstreamModel)
+			body := `{"model":"` + tc.model + `","prompt":"lake","output_format":"png",` + tc.fields + `}`
 			reply := s.request("POST", "/v1/images/generations", "owner-key", http.Header{"Content-Type": {"application/json"}}, strings.NewReader(body), 200)
 			result := readImageFixtureResponse(t, reply.body)
 			data, err := base64.StdEncoding.DecodeString(result.Data[0].B64)
@@ -118,8 +129,17 @@ func TestImageNativeSizeIsNotAResponseTransform(t *testing.T) {
 			}
 			assertImageDimensions(t, data, "png", 6, 4)
 			params := <-s.params
-			if params["size"] != tc.size || params["aspect_ratio"] != tc.aspect {
-				t.Fatalf("native size changed: %#v", params)
+			if params["size"] != tc.size || params["resolution"] != tc.resolution || params["aspect_ratio"] != tc.aspect {
+				t.Fatalf("incorrect upstream dimensions: %#v", params)
+			}
+			ctx := context.Background()
+			repo, err := adminrepo.Open(ctx, s.g.store.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := repo.Jobs(ctx, adminrepo.Filters{Kind: "image", Page: 1, Limit: 1})
+			if err != nil || len(page.Items) != 1 || page.Items[0].Size != tc.logSize {
+				t.Fatalf("console size: got %+v, %v; want %q", page, err, tc.logSize)
 			}
 		})
 	}
@@ -234,6 +254,7 @@ func TestImageNativeRejectsControlFieldsAndAmbiguity(t *testing.T) {
 		`{"prompt":"lake","seed":1,"params":{"seed":2}}`,
 		`{"prompt":"lake","params":{"seed":1,"seed":2}}`,
 		`{"prompt":"lake","size":"1024x1024","aspect_ratio":"16:9"}`,
+		`{"model":"gpt_image_2_6","prompt":"lake","size":"2K","resolution":"1k"}`,
 		`{"prompt":"lake","medias":[{"role":"image","value":"foreign-id"}]}`,
 		`{"prompt":"lake","output_format":"png","params":{"output_format":"svg"}}`,
 	} {

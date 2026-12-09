@@ -193,7 +193,9 @@ func list[T any](ctx context.Context, db *sql.DB, f Filters, table, columns, sta
 	return out, rows.Err()
 }
 func (r *Repository) Jobs(ctx context.Context, f Filters) (Page[Job], error) {
-	return list(ctx, r.db, f, "jobs", "id,owner_id,account_id,kind,model,seconds,size,status,progress,created_at,completed_at,error,credits_used", "status", "created_at DESC,id DESC", "id owner_id model", func(rows *sql.Rows) (Job, error) {
+	const columns = `id,owner_id,account_id,kind,model,seconds,COALESCE(NULLIF(image_requested_size,''),size),
+		status,progress,created_at,completed_at,error,credits_used`
+	return list(ctx, r.db, f, "jobs", columns, "status", "created_at DESC,id DESC", "id owner_id model", func(rows *sql.Rows) (Job, error) {
 		var j Job
 		err := rows.Scan(&j.ID, &j.OwnerID, &j.AccountID, &j.Kind, &j.Model, &j.Seconds, &j.Size, &j.Status, &j.Progress, &j.CreatedAt, &j.CompletedAt, &j.Error, &j.CreditsUsed)
 		return j, err

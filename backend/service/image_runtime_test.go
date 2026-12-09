@@ -180,6 +180,7 @@ func TestImageMigrationRetainsExistingVideoJobs(t *testing.T) {
 		DROP TABLE media_settings;
 		DROP TABLE media_storage_profiles;
 		DROP INDEX jobs_missing_payment;
+		ALTER TABLE jobs DROP COLUMN image_requested_size;
 		ALTER TABLE jobs DROP COLUMN credits_used;
 		ALTER TABLE jobs DROP COLUMN credits_check_after;
 		ALTER TABLE jobs DROP COLUMN kind;

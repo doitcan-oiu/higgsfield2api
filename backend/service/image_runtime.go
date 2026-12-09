@@ -64,7 +64,8 @@ func (g *gateway) generateImage(ctx context.Context, p project, payload imageInp
 		return Job{}, &UpstreamError{Status: 503, Message: "The gateway is shutting down. Retry after restart."}
 	}
 	tiers := g.eligibleAccounts(p, payload.Model, mcpTrialImage(payload), payload.UnlimitedOnly)
-	j, fresh, err := g.reserveGeneration(ctx, p, Job{Kind: "image", Model: payload.Model, Size: payload.responseSize()}, payload, idem, tiers)
+	job := Job{Kind: "image", Model: payload.Model, Size: payload.responseSize(), ImageRequestedSize: payload.requestedSize()}
+	j, fresh, err := g.reserveGeneration(ctx, p, job, payload, idem, tiers)
 	if !fresh || err != nil {
 		g.store.submitters.Done()
 	}

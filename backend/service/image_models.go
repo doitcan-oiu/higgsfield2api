@@ -44,6 +44,9 @@ func (p *imageInput) validate() error {
 	if p.Model == "" {
 		p.Model = "gpt_image_2"
 	}
+	if p.Model == "image_2_6" {
+		p.Model = "gpt_image_2_6"
+	}
 	canonical, legacy := imageModels[p.Model]
 	if legacy {
 		p.Model = canonical
@@ -108,6 +111,20 @@ func (p imageInput) responseSize() string {
 		return p.Size
 	}
 	return "auto"
+}
+
+func (p imageInput) requestedSize() string {
+	if p.Size != "" && p.Size != "auto" {
+		return p.Size
+	}
+	var spec []string
+	for _, key := range []string{"resolution", "aspect_ratio"} {
+		value, _ := p.Params[key].(string)
+		if value != "" && value != "auto" && len(value) <= 160 {
+			spec = append(spec, value)
+		}
+	}
+	return strings.Join(spec, " · ")
 }
 
 // Preserve the legacy trial combinations. Native requests defer eligibility to

@@ -162,6 +162,8 @@ curl --fail-with-body -sS "$base/v1/images/generations" \
 
 模型、画质、尺寸和可用素材角色见当前项目的 `GET /v1/models`。例如可在 `params` 中传入模型支持的 `resolution`、`seed` 或 `output_format`。顶层 `response_format` 决定响应使用链接或 Base64。
 
+GPT Image 2.6 的上游模型 ID 是 `gpt_image_2_6`，网关也接受 `image_2_6`。生成 2K 方图可传 `"params":{"resolution":"2k","aspect_ratio":"1:1"}`。静态图需要精确像素时可传 `"size":"2048x2048"`，网关会补上对应的分辨率档位。网页图片日志显示请求的尺寸或档位与比例。
+
 ### 编辑图片
 
 下面使用普通计费模式，可能消耗积分。旧字段 `image` 接受单张 PNG、JPEG 或 WebP，最大 10 MiB。使用模型的原生素材角色时可传多个文件。

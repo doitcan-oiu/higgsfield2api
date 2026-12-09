@@ -193,7 +193,8 @@ func (m *mcpEngine) invokeChecked(ctx context.Context, name string, args map[str
 	if usesUnlimited {
 		unlimitedMessage = unlimitedRefusal(o, result)
 	}
-	if unlimitedMessage != "" || result.IsError || (o["error"] != nil && string(o["error"]) != "null") || o.text("recovery_tool") != "" || o.text("upgrade_url") != "" {
+	invalidArgument := o.text("error_code") == "INVALID_ARGUMENT"
+	if invalidArgument || unlimitedMessage != "" || result.IsError || (o["error"] != nil && string(o["error"]) != "null") || o.text("recovery_tool") != "" || o.text("upgrade_url") != "" {
 		// An explicit job receipt wins: a partially accepted operation must stay
 		// pinned and be polled, even if the tool also reports a warning.
 		if submit {
@@ -207,6 +208,9 @@ func (m *mcpEngine) invokeChecked(ctx context.Context, name string, args map[str
 			if unlimitedMessage != "" {
 				return nil, &UpstreamError{Status: 403, Message: unlimitedMessage, UnlimitedRejected: true}
 			}
+		}
+		if invalidArgument {
+			return nil, toolFailure(http.StatusBadRequest, "Higgsfield MCP 拒绝了当前请求参数。", false)
 		}
 		return nil, toolRefusal(o, result, submit)
 	}

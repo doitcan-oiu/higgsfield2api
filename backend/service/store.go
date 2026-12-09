@@ -33,6 +33,7 @@ type Job struct {
 	Kind                   string
 	ErrorHTTPStatus        int
 	Model, Seconds, Size   string
+	ImageRequestedSize     string
 	Status, UpstreamID     string
 	ResultURL, Error       string
 	MIMEType               string
@@ -163,13 +164,13 @@ func (s *Store) Close() error {
 
 const jobColumns = `id, owner_id, account_id, model, seconds, size, status,
 	upstream_id, result_url, error, progress, created_at, completed_at, kind, error_http_status, credits_used, text_prompt_tokens,
-	is_draft, job_workspace_id, mime_type`
+	is_draft, job_workspace_id, mime_type, image_requested_size`
 
 func scanJob(row interface{ Scan(...any) error }, extra ...any) (Job, error) {
 	var j Job
 	fields := []any{&j.ID, &j.OwnerID, &j.AccountID, &j.Model, &j.Seconds, &j.Size,
 		&j.Status, &j.UpstreamID, &j.ResultURL, &j.Error, &j.Progress, &j.CreatedAt, &j.CompletedAt, &j.Kind, &j.ErrorHTTPStatus, &j.CreditsUsed, &j.PromptTokens,
-		&j.IsDraft, &j.WorkspaceID, &j.MIMEType}
+		&j.IsDraft, &j.WorkspaceID, &j.MIMEType, &j.ImageRequestedSize}
 	err := row.Scan(append(fields, extra...)...)
 	return j, err
 }
@@ -216,10 +217,10 @@ func (s *Store) reserveTiered(ctx context.Context, j Job, idemKey, digest string
 	}
 	row := tx.QueryRowContext(ctx, `INSERT INTO jobs
 		(id, owner_id, account_id, model, seconds, size, status, created_at, idem_key, request_digest, kind, text_prompt_tokens,
-		is_draft, job_workspace_id)
-		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, NULLIF(?, ''), ?, ?, ?, ?, ?) RETURNING `+jobColumns,
+		is_draft, job_workspace_id, image_requested_size)
+		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?) RETURNING `+jobColumns,
 		j.ID, j.OwnerID, account, j.Model, j.Seconds, j.Size, j.CreatedAt, idemKey, digest, j.Kind, j.PromptTokens,
-		j.IsDraft, tiers.workspace[account])
+		j.IsDraft, tiers.workspace[account], j.ImageRequestedSize)
 	stored, err := scanJob(row)
 	if err != nil {
 		return Job{}, false, err

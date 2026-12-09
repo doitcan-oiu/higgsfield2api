@@ -66,7 +66,7 @@ func TestImageAndLegacyVideoJobsInConsole(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE jobs (
 		id TEXT PRIMARY KEY, owner_id TEXT DEFAULT 'pool', account_id TEXT DEFAULT 'a',
-		model TEXT, seconds TEXT, size TEXT, status TEXT DEFAULT 'queued', progress INTEGER DEFAULT 0,
+		model TEXT, seconds TEXT, size TEXT, image_requested_size TEXT DEFAULT '', status TEXT DEFAULT 'queued', progress INTEGER DEFAULT 0,
 		created_at INTEGER, completed_at INTEGER DEFAULT 0, error TEXT DEFAULT '', kind TEXT DEFAULT 'video', credits_used REAL
 	);
 	INSERT INTO jobs(id,model,seconds,size,created_at) VALUES ('video_1','seedance_2_0','5','1280x720',1);
