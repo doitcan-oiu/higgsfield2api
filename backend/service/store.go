@@ -468,6 +468,8 @@ func (s *Store) Submitted(ctx context.Context, owner, id, upstream string) error
 
 // Update tolerates out-of-order status replies from overlapping reads. A newer
 // signed output URL may replace an older URL for the same completed job.
+// Once EXR output is known, a reply containing only rawUrl must not replace it
+// with the unprocessed source video.
 func (s *Store) Update(ctx context.Context, owner, id string, state JobState) error {
 	switch state.Status {
 	case "queued", "in_progress":

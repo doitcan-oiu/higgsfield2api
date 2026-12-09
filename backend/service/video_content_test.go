@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,7 +170,9 @@ func TestNativeVideoArtifactDownloadsArchivesAndAdminDownloads(t *testing.T) {
 				}
 				return resp, nil
 			})}}
-			for _, method := range []string{http.MethodGet, http.MethodHead} {
+			// HEAD first also exercises a bounded container probe for older
+			// opaque URLs without saved MIME metadata.
+			for _, method := range []string{http.MethodHead, http.MethodGet} {
 				r := httptest.NewRequest(method, "/v1/videos/"+j.ID+"/content", nil)
 				r.SetPathValue("id", j.ID)
 				w := httptest.NewRecorder()
@@ -184,6 +187,14 @@ func TestNativeVideoArtifactDownloadsArchivesAndAdminDownloads(t *testing.T) {
 			j, err = s.Get(t.Context(), j.OwnerID, j.ID)
 			if err != nil || j.MIMEType != tc.mime {
 				t.Fatal("observed MIME was not saved", j, err)
+			}
+			public := httptest.NewRecorder()
+			g.writeVideo(public, httptest.NewRequest(http.MethodGet, "/v1/videos/"+j.ID, nil), j)
+			var result struct {
+				MIMEType string `json:"mime_type"`
+			}
+			if public.Code != 200 || json.Unmarshal(public.Body.Bytes(), &result) != nil || result.MIMEType != tc.mime || bytes.Contains(public.Body.Bytes(), []byte("provider.invalid")) {
+				t.Fatal("public task lost MIME or exposed the upstream URL", public.Body.String())
 			}
 			preview := httptest.NewRecorder()
 			g.previewJob(preview, httptest.NewRequest("GET", "/preview?download=1", nil), j, nil)
